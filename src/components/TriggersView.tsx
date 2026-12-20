@@ -13,6 +13,7 @@ interface TriggersViewProps {
   transcript: string;
   onToggleArm: () => void;
   onUpdateSettings: (patch: Partial<PingBackSettings>) => void;
+  onRequestVoiceEnable: (phraseIds?: string[]) => void;
 }
 
 const LANGUAGES = [
@@ -30,6 +31,7 @@ export const TriggersView: React.FC<TriggersViewProps> = ({
   transcript,
   onToggleArm,
   onUpdateSettings,
+  onRequestVoiceEnable,
 }) => {
   const [newPhrase, setNewPhrase] = useState('');
   const [phraseError, setPhraseError] = useState<string | null>(null);
@@ -61,7 +63,7 @@ export const TriggersView: React.FC<TriggersViewProps> = ({
       enabled: true,
       builtIn: false,
     };
-    onUpdateSettings({ voicePhrases: [...settings.voicePhrases, item], voiceEnabled: true });
+    onUpdateSettings({ voicePhrases: [...settings.voicePhrases, item] });
     setNewPhrase('');
     setPhraseError(null);
   };
@@ -215,14 +217,27 @@ export const TriggersView: React.FC<TriggersViewProps> = ({
             </p>
           </div>
           <ToggleSwitch
-            checked={settings.voiceEnabled}
-            onChange={(val) => onUpdateSettings({ voiceEnabled: val })}
+            checked={settings.voiceEnabled && !settings.strictOfflineMode}
+            disabled={settings.strictOfflineMode}
+            onChange={(val) => {
+              if (val) {
+                onRequestVoiceEnable();
+              } else {
+                onUpdateSettings({ voiceEnabled: false });
+              }
+            }}
             label="Enable voice phrase triggers"
           />
         </div>
 
+        <div className="mt-4 rounded-xl bg-[#F5F6F8] px-4 py-3 text-xs leading-relaxed text-[#4B5362] dark:bg-[#0D0F13] dark:text-[#CBD5E1]">
+          {settings.strictOfflineMode
+            ? 'Strict Offline Privacy Mode is on. Voice triggers are paused so audio stays 100% on this device.'
+            : 'Opt-in notice: Clap detection runs fully offline on your phone. Enabling voice phrases uses your browser speech engine, which may send spoken audio to the browser provider—never to PingBack servers or Gemini.'}
+        </div>
+
         {!speechSupported && (
-          <div className="mt-5 rounded-xl border border-[#F3D19E] bg-[#FFF8EE] px-4 py-3 text-sm text-[#8A4B08] dark:border-[#6B4A1D] dark:bg-[#2B2012] dark:text-[#FCD392]">
+          <div className="mt-4 rounded-xl border border-[#F3D19E] bg-[#FFF8EE] px-4 py-3 text-sm text-[#8A4B08] dark:border-[#6B4A1D] dark:bg-[#2B2012] dark:text-[#FCD392]">
             This browser does not expose Speech Recognition. Try Chrome on Android or desktop for voice triggers — clap detection works everywhere.
           </div>
         )}

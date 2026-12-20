@@ -1,4 +1,4 @@
-export type NavTab = 'monitor' | 'triggers' | 'alert' | 'history';
+export type NavTab = 'monitor' | 'triggers' | 'alert' | 'find' | 'history';
 
 export type AlertMode = 'ringtone' | 'notification';
 
@@ -47,6 +47,7 @@ export interface PingBackSettings {
   clapCount: 1 | 2 | 3;
   clapWindowMs: 1000 | 1500 | 2000;
   voiceEnabled: boolean;
+  voiceConsentAccepted: boolean;
   voiceLanguage: string;
   voicePhrases: VoicePhrase[];
 
@@ -64,9 +65,61 @@ export interface PingBackSettings {
   screenFlashEnabled: boolean;
   flashCadence: FlashCadenceId;
 
-  // Device ergonomics
+  // Device ergonomics & privacy
   keepAwake: boolean;
+  strictOfflineMode: boolean;
+  requirePinToStopAlert: boolean;
+  requirePinForSecurity: boolean;
   theme: 'light' | 'dark';
+}
+
+export interface PinVerifier {
+  saltHex: string;
+  hashHex: string;
+  iterations: number;
+  length: number;
+  updatedAt: number;
+}
+
+export interface RecoveryCard {
+  ownerName: string;
+  backupContact: string;
+  returnMessage: string;
+  showOnAlert: boolean;
+}
+
+export interface GpsSnapshot {
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number;
+  capturedAt: number;
+}
+
+export interface FindChecklistState {
+  locationEnabled: boolean;
+  findMyDeviceOn: boolean;
+  offlineFindingOn: boolean;
+  lockScreenInfoSet: boolean;
+}
+
+export interface GeminiPresetSuggestion {
+  presetName: string;
+  rationale: string;
+  clapSensitivity: number;
+  clapCount: 1 | 2 | 3;
+  clapWindowMs: 1000 | 1500 | 2000;
+  alertMode: AlertMode;
+  tonePreset: Exclude<TonePresetId, 'custom'>;
+  vibrationPattern: VibrationPatternId;
+  flashCadence: FlashCadenceId;
+  volume: number;
+  autoStopSeconds: AutoStopDuration;
+}
+
+export interface GeminiRecoveryPlan {
+  summary: string;
+  steps: string[];
+  lockScreenMessage: string;
 }
 
 export type TriggerSource = 'clap' | 'voice' | 'test';
@@ -179,12 +232,27 @@ export const DEFAULT_VOICE_PHRASES: VoicePhrase[] = [
   },
 ];
 
+export const DEFAULT_RECOVERY_CARD: RecoveryCard = {
+  ownerName: '',
+  backupContact: '',
+  returnMessage: 'This phone is misplaced. Please contact my backup number or email to return it.',
+  showOnAlert: true,
+};
+
+export const DEFAULT_FIND_CHECKLIST: FindChecklistState = {
+  locationEnabled: false,
+  findMyDeviceOn: false,
+  offlineFindingOn: false,
+  lockScreenInfoSet: false,
+};
+
 export const DEFAULT_SETTINGS: PingBackSettings = {
   clapEnabled: true,
   clapSensitivity: 62,
   clapCount: 2,
   clapWindowMs: 1500,
-  voiceEnabled: true,
+  voiceEnabled: false,
+  voiceConsentAccepted: false,
   voiceLanguage: 'en-US',
   voicePhrases: DEFAULT_VOICE_PHRASES,
 
@@ -202,5 +270,8 @@ export const DEFAULT_SETTINGS: PingBackSettings = {
   flashCadence: 'strobe',
 
   keepAwake: true,
+  strictOfflineMode: false,
+  requirePinToStopAlert: false,
+  requirePinForSecurity: true,
   theme: 'light',
 };

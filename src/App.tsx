@@ -4,27 +4,54 @@ import {
   Clock,
   Moon,
   Radio,
+  Shield,
   SlidersHorizontal,
   Sun,
 } from 'lucide-react';
 import { AcousticMetrics, ClapDetector } from './lib/clapDetector';
 import { alertEngine, detectCapabilities } from './lib/alertEngine';
-import { loadHistory, loadSettings, saveHistory, saveSettings } from './lib/storage';
+import {
+  clearGpsSnapshot,
+  clearPinVerifier,
+  loadFindChecklist,
+  loadGpsSnapshot,
+  loadHistory,
+  loadPinVerifier,
+  loadRecoveryCard,
+  loadSettings,
+  saveFindChecklist,
+  saveGpsSnapshot,
+  saveHistory,
+  savePinVerifier,
+  saveRecoveryCard,
+  saveSettings,
+  wipeAllLocalData,
+} from './lib/storage';
 import { VoiceDetector } from './lib/voiceDetector';
 import {
   ActiveAlertInfo,
+  DEFAULT_FIND_CHECKLIST,
+  DEFAULT_RECOVERY_CARD,
+  DEFAULT_SETTINGS,
+  FindChecklistState,
+  GeminiPresetSuggestion,
+  GpsSnapshot,
   HistoryEntry,
   NavTab,
+  PinVerifier,
   PingBackSettings,
+  RecoveryCard,
   TriggerSource,
   VoicePhrase,
 } from './types';
 import { AlertOverlay } from './components/AlertOverlay';
 import { AlertView } from './components/AlertView';
+import { FindPrivacyView } from './components/FindPrivacyView';
 import { HistoryView } from './components/HistoryView';
 import { MonitorView } from './components/MonitorView';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { TriggersView } from './components/TriggersView';
+import { VoiceConsentModal } from './components/VoiceConsentModal';
 
 interface WakeLockSentinelLike {
   release: () => Promise<void>;
@@ -35,13 +62,22 @@ const NAV_ITEMS: { id: NavTab; label: string; icon: React.ComponentType<{ classN
   { id: 'monitor', label: 'Monitor', icon: Radio },
   { id: 'triggers', label: 'Triggers', icon: SlidersHorizontal },
   { id: 'alert', label: 'Alert', icon: BellRing },
+  { id: 'find', label: 'Find', icon: Shield },
   { id: 'history', label: 'History', icon: Clock },
 ];
 
 export default function App() {
   const [settings, setSettings] = useState<PingBackSettings>(() => loadSettings());
   const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
+  const [recoveryCard, setRecoveryCard] = useState<RecoveryCard>(() => loadRecoveryCard());
+  const [gpsSnapshot, setGpsSnapshot] = useState<GpsSnapshot | null>(() => loadGpsSnapshot());
+  const [checklist, setChecklist] = useState<FindChecklistState>(() => loadFindChecklist());
+  const [pinVerifier, setPinVerifier] = useState<PinVerifier | null>(() => loadPinVerifier());
+  const [vaultUnlocked, setVaultUnlocked] = useState(false);
+
   const [activeTab, setActiveTab] = useState<NavTab>('monitor');
+  const [showVoiceConsent, setShowVoiceConsent] = useState(false);
+  const [pendingPhraseIds, setPendingPhraseIds] = useState<string[] | undefined>(undefined);
 
   const [isArmed, setIsArmed] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
@@ -82,15 +118,22 @@ export default function App() {
     }
   }, [settings.theme]);
 
-  // Persist settings
+  // Persist local stores
   useEffect(() => {
     saveSettings(settings);
   }, [settings]);
 
-  // Persist history
   useEffect(() => {
     saveHistory(history);
   }, [history]);
+
+  useEffect(() => {
+    saveRecoveryCard(recoveryCard);
+  }, [recoveryCard]);
+
+  useEffect(() => {
+    saveFindChecklist(checklist);
+  }, [checklist]);
 
   // Live-update running detector configurations
   useEffect(() => {
@@ -106,10 +149,15 @@ export default function App() {
     voiceDetectorRef.current?.updatePhrases(settings.voicePhrases);
   }, [settings.voicePhrases]);
 
-  // Start or stop voice recognition if toggled while armed
+  const canUseVoice =
+    settings.voiceEnabled &&
+    settings.voiceConsentAccepted &&
+    !settings.strictOfflineMode;
+
+  // Start or stop voice recognition strictly respecting consent & offline mode
   useEffect(() => {
     if (!isArmed) return;
-    if (settings.voiceEnabled) {
+    if (canUseVoice) {
       if (!voiceDetectorRef.current) {
         const vd = new VoiceDetector(
           settingsRef.current.voicePhrases,
@@ -132,16 +180,21 @@ export default function App() {
       voiceDetectorRef.current.stop();
       voiceDetectorRef.current = null;
       setVoiceStatus('idle');
-      setVoiceNote('Voice triggers are switched off.');
+      setTranscript('');
+      setVoiceNote(
+        settings.strictOfflineMode
+          ? 'Strict Offline Mode on — audio stays on device.'
+          : 'Offline claps active · Voice phrases opt-in.'
+      );
     }
-  }, [isArmed, settings.voiceEnabled, settings.voiceLanguage]);
+  }, [isArmed, canUseVoice, settings.strictOfflineMode]);
 
-  // Restart voice detector if language changes while armed
+  // Restart voice detector if language changes while armed and opted in
   const prevLangRef = useRef(settings.voiceLanguage);
   useEffect(() => {
     if (prevLangRef.current !== settings.voiceLanguage) {
       prevLangRef.current = settings.voiceLanguage;
-      if (isArmed && settings.voiceEnabled && voiceDetectorRef.current) {
+      if (isArmed && canUseVoice && voiceDetectorRef.current) {
         voiceDetectorRef.current.stop();
         voiceDetectorRef.current = null;
         const vd = new VoiceDetector(
@@ -162,7 +215,7 @@ export default function App() {
         vd.start();
       }
     }
-  }, [isArmed, settings.voiceEnabled, settings.voiceLanguage]);
+  }, [isArmed, canUseVoice, settings.voiceLanguage]);
 
   const stopAlert = useCallback(() => {
     if (autoStopTimerRef.current !== null) {
@@ -201,7 +254,6 @@ export default function App() {
     (source: TriggerSource, detail: string, peakLevel?: number) => {
       if (activeAlertRef.current) return;
 
-      // Mute detectors so the ringtone doesn't re-trigger itself
       clapDetectorRef.current?.setMuted(true);
       voiceDetectorRef.current?.setMuted(true);
       setClapTickCount(0);
@@ -350,7 +402,7 @@ export default function App() {
       clapDetectorRef.current = detector;
       setIsArmed(true);
 
-      if (s.voiceEnabled) {
+      if (s.voiceEnabled && s.voiceConsentAccepted && !s.strictOfflineMode) {
         const vd = new VoiceDetector(s.voicePhrases, s.voiceLanguage, {
           onTranscript: (text) => setTranscript(text),
           onMatch: (phrase: VoicePhrase, heard: string) => {
@@ -365,7 +417,11 @@ export default function App() {
         vd.start();
       } else {
         setVoiceStatus('idle');
-        setVoiceNote('Voice triggers are switched off.');
+        setVoiceNote(
+          s.strictOfflineMode
+            ? 'Strict Offline Mode on — audio stays on device.'
+            : 'Offline claps active · Voice phrases opt-in.'
+        );
       }
 
       if (s.keepAwake) {
@@ -403,6 +459,90 @@ export default function App() {
     }));
   }, []);
 
+  const handleRequestVoiceEnable = useCallback((phraseIds?: string[]) => {
+    if (settingsRef.current.strictOfflineMode) return;
+    if (settingsRef.current.voiceConsentAccepted) {
+      setSettings((prev) => ({
+        ...prev,
+        voiceEnabled: true,
+        voicePhrases: phraseIds
+          ? prev.voicePhrases.map((p) =>
+              phraseIds.includes(p.id) ? { ...p, enabled: true } : p
+            )
+          : prev.voicePhrases,
+      }));
+      return;
+    }
+    setPendingPhraseIds(phraseIds);
+    setShowVoiceConsent(true);
+  }, []);
+
+  const handleConfirmVoiceConsent = useCallback(() => {
+    setSettings((prev) => ({
+      ...prev,
+      voiceConsentAccepted: true,
+      voiceEnabled: !prev.strictOfflineMode,
+      voicePhrases: pendingPhraseIds
+        ? prev.voicePhrases.map((p) =>
+            pendingPhraseIds.includes(p.id) ? { ...p, enabled: true } : p
+          )
+        : prev.voicePhrases,
+    }));
+    setPendingPhraseIds(undefined);
+    setShowVoiceConsent(false);
+  }, [pendingPhraseIds]);
+
+  const handleApplyGeminiPreset = useCallback((preset: GeminiPresetSuggestion) => {
+    setSettings((prev) => ({
+      ...prev,
+      clapSensitivity: preset.clapSensitivity,
+      clapCount: preset.clapCount,
+      clapWindowMs: preset.clapWindowMs,
+      alertMode: preset.alertMode,
+      tonePreset: preset.tonePreset,
+      vibrationPattern: preset.vibrationPattern,
+      flashCadence: preset.flashCadence,
+      volume: preset.volume,
+      autoStopSeconds: preset.autoStopSeconds,
+    }));
+  }, []);
+
+  const handleSaveGpsSnapshot = useCallback((snapshot: GpsSnapshot) => {
+    setGpsSnapshot(snapshot);
+    saveGpsSnapshot(snapshot);
+  }, []);
+
+  const handleClearGpsSnapshot = useCallback(() => {
+    setGpsSnapshot(null);
+    clearGpsSnapshot();
+  }, []);
+
+  const handleSetPinVerifier = useCallback((verifier: PinVerifier) => {
+    setPinVerifier(verifier);
+    savePinVerifier(verifier);
+    setVaultUnlocked(true);
+  }, []);
+
+  const handleRemovePinVerifier = useCallback(() => {
+    setPinVerifier(null);
+    clearPinVerifier();
+    setSettings((prev) => ({ ...prev, requirePinToStopAlert: false }));
+    setVaultUnlocked(false);
+  }, []);
+
+  const handleWipeAllData = useCallback(async () => {
+    stopAlert();
+    disarm();
+    await wipeAllLocalData();
+    setSettings(DEFAULT_SETTINGS);
+    setHistory([]);
+    setRecoveryCard(DEFAULT_RECOVERY_CARD);
+    setGpsSnapshot(null);
+    setChecklist(DEFAULT_FIND_CHECKLIST);
+    setPinVerifier(null);
+    setVaultUnlocked(false);
+  }, [disarm, stopAlert]);
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {
@@ -415,6 +555,12 @@ export default function App() {
       void wakeLockRef.current?.release().catch(() => {});
     };
   }, []);
+
+  const privacySummary = settings.strictOfflineMode
+    ? 'Strict offline mode'
+    : canUseVoice
+      ? 'Claps offline · Voice opt-in'
+      : 'Audio 100% on-device';
 
   return (
     <div className="min-h-screen bg-[#F5F6F8] text-[#111318] transition-colors dark:bg-[#0D0F13] dark:text-[#F3F4F6]">
@@ -431,10 +577,7 @@ export default function App() {
           </button>
 
           {/* Zone 2: Desktop single-line nav links */}
-          <nav
-            aria-label="Primary"
-            className="hidden items-center gap-7 md:flex"
-          >
+          <nav aria-label="Primary" className="hidden items-center gap-7 md:flex">
             {NAV_ITEMS.map((item) => {
               const active = activeTab === item.id;
               return (
@@ -476,20 +619,12 @@ export default function App() {
       <main className="mx-auto max-w-6xl px-4 pt-4 pb-24 sm:px-6 sm:pt-6 md:pb-12">
         <OfflineBanner />
 
-        {/* Secondary workspace toolbar (install prompt + theme toggle) */}
+        {/* Secondary workspace toolbar */}
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs text-[#6B7280] dark:text-[#9CA3AF]">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B7280] dark:text-[#9CA3AF]">
             <span>{isArmed ? 'Microphone armed' : 'Microphone idle'}</span>
             <span aria-hidden="true">·</span>
-            <span>
-              {settings.clapEnabled && settings.voiceEnabled
-                ? 'Clap & voice ready'
-                : settings.clapEnabled
-                  ? 'Clap only'
-                  : settings.voiceEnabled
-                    ? 'Voice only'
-                    : 'No triggers active'}
-            </span>
+            <span>{privacySummary}</span>
           </div>
 
           <div className="flex items-center gap-2">
@@ -533,6 +668,7 @@ export default function App() {
             onToggleArm={handleToggleArm}
             onTestAlert={handleTestAlert}
             onUpdateSettings={handleUpdateSettings}
+            onRequestVoiceEnable={handleRequestVoiceEnable}
             onToggleBuiltInPhrase={handleToggleBuiltInPhrase}
             onNavigate={setActiveTab}
           />
@@ -547,6 +683,7 @@ export default function App() {
             transcript={transcript}
             onToggleArm={handleToggleArm}
             onUpdateSettings={handleUpdateSettings}
+            onRequestVoiceEnable={handleRequestVoiceEnable}
           />
         )}
 
@@ -556,6 +693,28 @@ export default function App() {
             capabilities={capabilities}
             onUpdateSettings={handleUpdateSettings}
             onTestAlert={handleTestAlert}
+          />
+        )}
+
+        {activeTab === 'find' && (
+          <FindPrivacyView
+            settings={settings}
+            recoveryCard={recoveryCard}
+            gpsSnapshot={gpsSnapshot}
+            checklist={checklist}
+            pinVerifier={pinVerifier}
+            vaultUnlocked={vaultUnlocked}
+            onUnlockVault={() => setVaultUnlocked(true)}
+            onLockVault={() => setVaultUnlocked(false)}
+            onUpdateSettings={handleUpdateSettings}
+            onUpdateRecoveryCard={setRecoveryCard}
+            onSaveGpsSnapshot={handleSaveGpsSnapshot}
+            onClearGpsSnapshot={handleClearGpsSnapshot}
+            onUpdateChecklist={setChecklist}
+            onSetPinVerifier={handleSetPinVerifier}
+            onRemovePinVerifier={handleRemovePinVerifier}
+            onApplyGeminiPreset={handleApplyGeminiPreset}
+            onWipeAllData={handleWipeAllData}
           />
         )}
 
@@ -572,7 +731,7 @@ export default function App() {
         aria-label="Mobile navigation"
         className="fixed right-0 bottom-0 left-0 z-30 border-t border-[#E4E7EC] bg-white/95 backdrop-blur-md pb-safe dark:border-[#222731] dark:bg-[#11141B]/95 md:hidden"
       >
-        <div className="grid h-14 grid-cols-4 items-center">
+        <div className="grid h-14 grid-cols-5 items-center">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -595,6 +754,17 @@ export default function App() {
         </div>
       </nav>
 
+      {/* Voice opt-in consent dialog */}
+      {showVoiceConsent && (
+        <VoiceConsentModal
+          onConfirm={handleConfirmVoiceConsent}
+          onCancel={() => {
+            setShowVoiceConsent(false);
+            setPendingPhraseIds(undefined);
+          }}
+        />
+      )}
+
       {/* Full-screen Alert Overlay */}
       {activeAlert && (
         <AlertOverlay
@@ -604,6 +774,9 @@ export default function App() {
           torchStatus={torchStatus}
           vibrationEnabled={settings.vibrationEnabled}
           autoStopSeconds={settings.autoStopSeconds}
+          recoveryCard={recoveryCard}
+          pinVerifier={pinVerifier}
+          requirePinToStop={settings.requirePinToStopAlert}
           onStop={stopAlert}
         />
       )}

@@ -32,6 +32,7 @@ interface MonitorViewProps {
   onToggleArm: () => void;
   onTestAlert: () => void;
   onUpdateSettings: (patch: Partial<PingBackSettings>) => void;
+  onRequestVoiceEnable: (phraseIds?: string[]) => void;
   onToggleBuiltInPhrase: (phraseId: string, enabled: boolean) => void;
   onNavigate: (tab: NavTab) => void;
 }
@@ -49,6 +50,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
   onToggleArm,
   onTestAlert,
   onUpdateSettings,
+  onRequestVoiceEnable,
   onToggleBuiltInPhrase,
   onNavigate,
 }) => {
@@ -213,11 +215,15 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                     : 'Speech preview'}
                 </p>
                 <p className="mt-0.5 truncate text-sm text-[#111318] dark:text-[#F3F4F6]">
-                  {voiceNote
-                    ? voiceNote
-                    : isArmed
-                      ? transcript || 'Say "OK Google", "phone", or "mobile"...'
-                      : 'Start listening to hear live voice phrases'}
+                  {settings.strictOfflineMode
+                    ? 'Strict Offline Mode on — audio stays 100% on device'
+                    : voiceNote
+                      ? voiceNote
+                      : !settings.voiceEnabled
+                        ? 'Offline claps active · Voice phrases opt-in'
+                        : isArmed
+                          ? transcript || 'Say "OK Google", "phone", or "mobile"...'
+                          : 'Start listening to hear live voice phrases'}
                 </p>
               </div>
               <button
@@ -265,10 +271,12 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                 </div>
               </div>
               <ToggleSwitch
-                checked={settings.voiceEnabled && okGoogleEnabled}
+                checked={settings.voiceEnabled && okGoogleEnabled && !settings.strictOfflineMode}
+                disabled={settings.strictOfflineMode}
                 onChange={(val) => {
                   if (val && !settings.voiceEnabled) {
-                    onUpdateSettings({ voiceEnabled: true });
+                    onRequestVoiceEnable(['ok-google']);
+                    return;
                   }
                   onToggleBuiltInPhrase('ok-google', val);
                 }}
@@ -284,15 +292,19 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                     "Phone" or "Mobile"
                   </p>
                   <p className="truncate text-xs text-[#6B7280] dark:text-[#9CA3AF]">
-                    Trigger alert when calling out your device
+                    {settings.strictOfflineMode
+                      ? 'Paused in Strict Offline Mode'
+                      : 'Opt-in voice trigger when calling out your device'}
                   </p>
                 </div>
               </div>
               <ToggleSwitch
-                checked={settings.voiceEnabled && phoneOrMobileEnabled}
+                checked={settings.voiceEnabled && phoneOrMobileEnabled && !settings.strictOfflineMode}
+                disabled={settings.strictOfflineMode}
                 onChange={(val) => {
                   if (val && !settings.voiceEnabled) {
-                    onUpdateSettings({ voiceEnabled: true });
+                    onRequestVoiceEnable(['phone', 'mobile']);
+                    return;
                   }
                   onToggleBuiltInPhrase('phone', val);
                   onToggleBuiltInPhrase('mobile', val);

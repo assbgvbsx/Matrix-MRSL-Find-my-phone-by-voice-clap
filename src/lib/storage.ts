@@ -1,7 +1,22 @@
-import { DEFAULT_SETTINGS, DEFAULT_VOICE_PHRASES, HistoryEntry, PingBackSettings } from '../types';
+import {
+  DEFAULT_FIND_CHECKLIST,
+  DEFAULT_RECOVERY_CARD,
+  DEFAULT_SETTINGS,
+  DEFAULT_VOICE_PHRASES,
+  FindChecklistState,
+  GpsSnapshot,
+  HistoryEntry,
+  PinVerifier,
+  PingBackSettings,
+  RecoveryCard,
+} from '../types';
 
 const SETTINGS_KEY = 'pingback_settings_v1';
 const HISTORY_KEY = 'pingback_history_v1';
+const RECOVERY_KEY = 'pingback_recovery_card_v1';
+const GPS_KEY = 'pingback_gps_snapshot_v1';
+const PIN_KEY = 'pingback_pin_verifier_v1';
+const CHECKLIST_KEY = 'pingback_find_checklist_v1';
 const MAX_HISTORY = 50;
 
 const DB_NAME = 'pingback_audio_db';
@@ -14,13 +29,22 @@ export function loadSettings(): PingBackSettings {
     const raw = window.localStorage.getItem(SETTINGS_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<PingBackSettings>;
-    const mergedPhrases = Array.isArray(parsed.voicePhrases) && parsed.voicePhrases.length > 0
-      ? parsed.voicePhrases
-      : DEFAULT_VOICE_PHRASES;
+    const mergedPhrases =
+      Array.isArray(parsed.voicePhrases) && parsed.voicePhrases.length > 0
+        ? parsed.voicePhrases
+        : DEFAULT_VOICE_PHRASES;
+
+    // Enforce safe privacy invariant: voice requires explicit consent
+    const voiceConsentAccepted = Boolean(parsed.voiceConsentAccepted);
+    const strictOfflineMode = Boolean(parsed.strictOfflineMode);
+    const voiceEnabled = !strictOfflineMode && voiceConsentAccepted && Boolean(parsed.voiceEnabled);
 
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      voiceConsentAccepted,
+      strictOfflineMode,
+      voiceEnabled,
       voicePhrases: mergedPhrases,
     };
   } catch {
@@ -50,6 +74,137 @@ export function loadHistory(): HistoryEntry[] {
 export function saveHistory(entries: HistoryEntry[]): void {
   try {
     window.localStorage.setItem(HISTORY_KEY, JSON.stringify(entries.slice(0, MAX_HISTORY)));
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+export function loadRecoveryCard(): RecoveryCard {
+  try {
+    const raw = window.localStorage.getItem(RECOVERY_KEY);
+    if (!raw) return DEFAULT_RECOVERY_CARD;
+    const parsed = JSON.parse(raw) as Partial<RecoveryCard>;
+    return {
+      ownerName: typeof parsed.ownerName === 'string' ? parsed.ownerName : '',
+      backupContact: typeof parsed.backupContact === 'string' ? parsed.backupContact : '',
+      returnMessage:
+        typeof parsed.returnMessage === 'string'
+          ? parsed.returnMessage
+          : DEFAULT_RECOVERY_CARD.returnMessage,
+      showOnAlert: parsed.showOnAlert !== false,
+    };
+  } catch {
+    return DEFAULT_RECOVERY_CARD;
+  }
+}
+
+export function saveRecoveryCard(card: RecoveryCard): void {
+  try {
+    window.localStorage.setItem(RECOVERY_KEY, JSON.stringify(card));
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+export function loadGpsSnapshot(): GpsSnapshot | null {
+  try {
+    const raw = window.localStorage.getItem(GPS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GpsSnapshot>;
+    if (
+      typeof parsed.latitude !== 'number' ||
+      typeof parsed.longitude !== 'number' ||
+      !Number.isFinite(parsed.latitude) ||
+      !Number.isFinite(parsed.longitude)
+    ) {
+      return null;
+    }
+    return {
+      latitude: parsed.latitude,
+      longitude: parsed.longitude,
+      accuracyMeters: typeof parsed.accuracyMeters === 'number' ? parsed.accuracyMeters : 0,
+      capturedAt: typeof parsed.capturedAt === 'number' ? parsed.capturedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveGpsSnapshot(snapshot: GpsSnapshot): void {
+  try {
+    window.localStorage.setItem(GPS_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+export function clearGpsSnapshot(): void {
+  try {
+    window.localStorage.removeItem(GPS_KEY);
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+export function loadPinVerifier(): PinVerifier | null {
+  try {
+    const raw = window.localStorage.getItem(PIN_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PinVerifier>;
+    if (
+      typeof parsed.saltHex !== 'string' ||
+      typeof parsed.hashHex !== 'string' ||
+      typeof parsed.iterations !== 'number'
+    ) {
+      return null;
+    }
+    return {
+      saltHex: parsed.saltHex,
+      hashHex: parsed.hashHex,
+      iterations: parsed.iterations,
+      length: typeof parsed.length === 'number' ? parsed.length : 4,
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function savePinVerifier(verifier: PinVerifier): void {
+  try {
+    window.localStorage.setItem(PIN_KEY, JSON.stringify(verifier));
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+export function clearPinVerifier(): void {
+  try {
+    window.localStorage.removeItem(PIN_KEY);
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+export function loadFindChecklist(): FindChecklistState {
+  try {
+    const raw = window.localStorage.getItem(CHECKLIST_KEY);
+    if (!raw) return DEFAULT_FIND_CHECKLIST;
+    const parsed = JSON.parse(raw) as Partial<FindChecklistState>;
+    return {
+      locationEnabled: Boolean(parsed.locationEnabled),
+      findMyDeviceOn: Boolean(parsed.findMyDeviceOn),
+      offlineFindingOn: Boolean(parsed.offlineFindingOn),
+      lockScreenInfoSet: Boolean(parsed.lockScreenInfoSet),
+    };
+  } catch {
+    return DEFAULT_FIND_CHECKLIST;
+  }
+}
+
+export function saveFindChecklist(state: FindChecklistState): void {
+  try {
+    window.localStorage.setItem(CHECKLIST_KEY, JSON.stringify(state));
   } catch {
     // Ignore storage failures
   }
@@ -120,4 +275,18 @@ export async function deleteCustomToneFile(): Promise<void> {
   } catch {
     // Ignore errors
   }
+}
+
+export async function wipeAllLocalData(): Promise<void> {
+  try {
+    window.localStorage.removeItem(SETTINGS_KEY);
+    window.localStorage.removeItem(HISTORY_KEY);
+    window.localStorage.removeItem(RECOVERY_KEY);
+    window.localStorage.removeItem(GPS_KEY);
+    window.localStorage.removeItem(PIN_KEY);
+    window.localStorage.removeItem(CHECKLIST_KEY);
+  } catch {
+    // Ignore storage failures
+  }
+  await deleteCustomToneFile();
 }

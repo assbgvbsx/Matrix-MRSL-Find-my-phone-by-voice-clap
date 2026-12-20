@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -104,6 +104,31 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Determine release tag
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            echo "RELEASE_TAG=${{ github.ref_name }}" >> "$GITHUB_ENV"
+            echo "RELEASE_NAME=PingBack Android APK (${{ github.ref_name }})" >> "$GITHUB_ENV"
+          else
+            echo "RELEASE_TAG=latest" >> "$GITHUB_ENV"
+            echo "RELEASE_NAME=PingBack Android APK (Latest)" >> "$GITHUB_ENV"
+          fi
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.RELEASE_NAME }}
+          make_latest: 'true'
+          files: PingBack-Android.apk
+          body: |
+            Installable **PingBack Android APK** (Android 8.0 Oreo through Android 16 / 17).
+
+            - **File size:** ${{ env.APK_SIZE }}
+            - **SHA-256:** `${{ env.APK_SHA256 }}`
+
+            Tap **PingBack-Android.apk** below on your Android phone to download and install directly.
+
       - name: Write download instructions
         run: |
           {
@@ -113,6 +138,5 @@ jobs:
             echo "- **File size:** ${APK_SIZE}"
             echo "- **SHA-256:** \`${APK_SHA256}\`"
             echo ""
-            echo "Scroll down to **Artifacts** on this page and click **PingBack-APK** to download the zip containing **PingBack-Android.apk**."
-            echo "On your phone, extract it, tap **PingBack-Android.apk**, and allow installation from unknown apps if prompted."
+            echo "Download **PingBack-Android.apk** directly from your repository's **Releases** page, or scroll down to **Artifacts** on this run page."
           } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,101 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build PingBack APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install web dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Install Capacitor 7 Android tooling
+        run: npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+
+      - name: Generate Android project
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          node scripts/prepare-android-manifest.mjs
+
+      - name: Copy app launcher icons
+        run: |
+          ICON_SRC="public/pwa-512x512.png"
+          if [ -f "$ICON_SRC" ] && command -v convert >/dev/null 2>&1; then
+            for entry in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
+              DENSITY="${entry%%:*}"
+              SIZE="${entry##*:}"
+              DIR="android/app/src/main/res/mipmap-${DENSITY}"
+              mkdir -p "$DIR"
+              convert "$ICON_SRC" -resize "${SIZE}x${SIZE}" "$DIR/ic_launcher.png" || true
+              convert "$ICON_SRC" -resize "${SIZE}x${SIZE}" "$DIR/ic_launcher_round.png" || true
+              convert "$ICON_SRC" -resize "${SIZE}x${SIZE}" "$DIR/ic_launcher_foreground.png" || true
+            done
+          fi
+
+      - name: Sync web build into Android project
+        run: npx cap sync android
+
+      - name: Build installable Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK artifact
+        run: |
+          APK_SOURCE="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_SOURCE" ]; then
+            echo "Error: APK was not generated at $APK_SOURCE"
+            exit 1
+          fi
+          cp "$APK_SOURCE" PingBack-Android.apk
+          ls -lh PingBack-Android.apk
+
+      - name: Upload PingBack APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PingBack-APK
+          path: PingBack-Android.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Write download instructions
+        run: |
+          {
+            echo "### PingBack Android APK is ready"
+            echo ""
+            echo "Scroll down to the **Artifacts** section on this workflow run page and click **PingBack-APK** to download the zip containing **PingBack-Android.apk**."
+            echo ""
+            echo "On your Android phone, unzip the file, tap **PingBack-Android.apk**, and allow installation from unknown apps if prompted."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -315,7 +315,11 @@ class AlertEngine {
       return false;
     }
     const preset = VIBRATION_PRESETS.find((p) => p.id === patternId) ?? VIBRATION_PRESETS[0];
-    return navigator.vibrate(preset.pattern);
+    try {
+      return navigator.vibrate(preset.pattern);
+    } catch {
+      return false;
+    }
   }
 
   private async acquireTorch(): Promise<'active' | 'unsupported' | 'denied'> {
@@ -353,7 +357,7 @@ class AlertEngine {
   private setTorchState(on: boolean): void {
     if (!this.torchTrack) return;
     try {
-      void this.torchTrack.applyConstraints({ advanced: [{ torch: on }] });
+      void this.torchTrack.applyConstraints({ advanced: [{ torch: on }] }).catch(() => {});
     } catch {
       // Ignore constraint errors on unsupported tracks
     }
@@ -362,7 +366,7 @@ class AlertEngine {
   private releaseTorch(): void {
     if (this.torchTrack) {
       try {
-        void this.torchTrack.applyConstraints({ advanced: [{ torch: false }] });
+        void this.torchTrack.applyConstraints({ advanced: [{ torch: false }] }).catch(() => {});
       } catch {
         // Ignore
       }

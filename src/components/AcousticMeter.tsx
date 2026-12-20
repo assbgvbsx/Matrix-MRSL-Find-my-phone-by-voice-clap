@@ -97,9 +97,15 @@ export const AcousticMeter: React.FC<AcousticMeterProps> = ({
         const isAboveThreshold = armed && smoothed[i] >= threshold;
 
         ctx.fillStyle = !armed ? idleBarColor : isAboveThreshold ? spikeBarColor : activeBarColor;
-        const r = Math.min(barW / 2, 3);
+        const r = Math.min(barW / 2, barH / 2, 3);
         ctx.beginPath();
-        ctx.roundRect(x, y, barW, barH, [r, r, 1, 1]);
+        ctx.moveTo(x, y + barH);
+        ctx.lineTo(x, y + r);
+        ctx.quadraticCurveTo(x, y, x + r, y);
+        ctx.lineTo(x + barW - r, y);
+        ctx.quadraticCurveTo(x + barW, y, x + barW, y + r);
+        ctx.lineTo(x + barW, y + barH);
+        ctx.closePath();
         ctx.fill();
       }
 

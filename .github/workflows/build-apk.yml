@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build PingBack APK
+    name: Build PingBack APK (Android 8–17)
     runs-on: ubuntu-latest
 
     steps:
@@ -35,44 +35,54 @@ jobs:
       - name: Install web dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Build web app
-        run: npm run build
+      - name: Type-check and build web app
+        run: |
+          npm run lint
+          npm run build
 
       - name: Install Capacitor 7 Android tooling
         run: npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 
-      - name: Generate Android project
+      - name: Generate universal Android project
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
           fi
           node scripts/prepare-android-manifest.mjs
 
-      - name: Copy app launcher icons
+      - name: Generate adaptive launcher icons
         run: |
           ICON_SRC="public/pwa-512x512.png"
-          if [ -f "$ICON_SRC" ] && command -v convert >/dev/null 2>&1; then
+          IM_CMD="$(command -v magick || command -v convert || true)"
+          if [ -f "$ICON_SRC" ] && [ -n "$IM_CMD" ]; then
             for entry in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
               DENSITY="${entry%%:*}"
               SIZE="${entry##*:}"
               DIR="android/app/src/main/res/mipmap-${DENSITY}"
               mkdir -p "$DIR"
-              convert "$ICON_SRC" -resize "${SIZE}x${SIZE}" "$DIR/ic_launcher.png" || true
-              convert "$ICON_SRC" -resize "${SIZE}x${SIZE}" "$DIR/ic_launcher_round.png" || true
-              convert "$ICON_SRC" -resize "${SIZE}x${SIZE}" "$DIR/ic_launcher_foreground.png" || true
+              "$IM_CMD" "$ICON_SRC" -resize "${SIZE}x${SIZE}" "$DIR/ic_launcher.png" || true
+              "$IM_CMD" "$ICON_SRC" -resize "${SIZE}x${SIZE}" "$DIR/ic_launcher_round.png" || true
+              "$IM_CMD" "$ICON_SRC" -resize "${SIZE}x${SIZE}" "$DIR/ic_launcher_foreground.png" || true
             done
           fi
 
       - name: Sync web build into Android project
         run: npx cap sync android
 
-      - name: Build installable Android APK
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_BIN="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDK_BIN" ]; then
+            yes | "$SDK_BIN" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Build universal installable Android APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Prepare APK artifact
+      - name: Prepare APK artifact and checksum
         run: |
           APK_SOURCE="android/app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$APK_SOURCE" ]; then
@@ -80,6 +90,10 @@ jobs:
             exit 1
           fi
           cp "$APK_SOURCE" PingBack-Android.apk
+          SIZE="$(du -h PingBack-Android.apk | cut -f1)"
+          SHA256="$(sha256sum PingBack-Android.apk | cut -d' ' -f1)"
+          echo "APK_SIZE=$SIZE" >> "$GITHUB_ENV"
+          echo "APK_SHA256=$SHA256" >> "$GITHUB_ENV"
           ls -lh PingBack-Android.apk
 
       - name: Upload PingBack APK Artifact
@@ -95,7 +109,10 @@ jobs:
           {
             echo "### PingBack Android APK is ready"
             echo ""
-            echo "Scroll down to the **Artifacts** section on this workflow run page and click **PingBack-APK** to download the zip containing **PingBack-Android.apk**."
+            echo "- **Compatibility:** Android 8.0 (API 26) through Android 16 / 17 (universal CPU support, 16 KB page-size aligned)"
+            echo "- **File size:** ${APK_SIZE}"
+            echo "- **SHA-256:** \`${APK_SHA256}\`"
             echo ""
-            echo "On your Android phone, unzip the file, tap **PingBack-Android.apk**, and allow installation from unknown apps if prompted."
+            echo "Scroll down to **Artifacts** on this page and click **PingBack-APK** to download the zip containing **PingBack-Android.apk**."
+            echo "On your phone, extract it, tap **PingBack-Android.apk**, and allow installation from unknown apps if prompted."
           } >> "$GITHUB_STEP_SUMMARY"

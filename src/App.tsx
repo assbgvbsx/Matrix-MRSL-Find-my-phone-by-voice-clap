@@ -565,7 +565,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#F5F6F8] text-[#111318] transition-colors dark:bg-[#0D0F13] dark:text-[#F3F4F6]">
       {/* Top Bar: 3 clean zones on desktop, compact 48px on mobile */}
-      <header className="sticky top-0 z-30 border-b border-[#E4E7EC] bg-white/90 backdrop-blur-md dark:border-[#222731] dark:bg-[#11141B]/90">
+      <header className="sticky top-0 z-30 border-b border-[#E4E7EC] bg-white/90 pt-safe px-safe backdrop-blur-md dark:border-[#222731] dark:bg-[#11141B]/90">
         <div className="mx-auto flex h-12 max-w-6xl items-center justify-between gap-8 px-4 sm:px-6 md:h-16">
           {/* Zone 1: Single wordmark */}
           <button

@@ -163,6 +163,11 @@ export const FindPrivacyView: React.FC<FindPrivacyViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ environmentText: text }),
       });
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setGeminiError('Smart Helper needs a connected server. All offline PingBack controls work right here on your phone.');
+        return;
+      }
       const data = (await response.json()) as { preset?: GeminiPresetSuggestion; error?: string };
       if (!response.ok || !data.preset) {
         setGeminiError(data.error || 'Could not generate a preset right now.');
@@ -192,6 +197,11 @@ export const FindPrivacyView: React.FC<FindPrivacyViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ situationText: text }),
       });
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setGeminiError('Smart Helper needs a connected server. Use the Find My Device checklist above offline.');
+        return;
+      }
       const data = (await response.json()) as { plan?: GeminiRecoveryPlan; error?: string };
       if (!response.ok || !data.plan) {
         setGeminiError(data.error || 'Could not generate a recovery plan right now.');

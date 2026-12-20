@@ -37,6 +37,9 @@ export async function derivePinHash(
   salt: Uint8Array<ArrayBuffer>,
   iterations: number
 ): Promise<Uint8Array<ArrayBuffer>> {
+  if (typeof window === 'undefined' || !window.crypto?.subtle) {
+    throw new Error('Secure PIN encryption is unavailable in this browser context.');
+  }
   const enc = new TextEncoder();
   const keyMaterial = await window.crypto.subtle.importKey(
     'raw',

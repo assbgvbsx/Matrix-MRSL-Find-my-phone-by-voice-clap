@@ -84,7 +84,7 @@ export const AlertOverlay: React.FC<AlertOverlayProps> = ({
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="alert-overlay-title"
-      className={`fixed inset-0 z-50 flex flex-col items-center justify-between overflow-y-auto px-6 py-8 transition-colors duration-75 ${
+      className={`fixed inset-0 z-50 flex flex-col items-center justify-between overflow-y-auto px-6 py-8 pt-safe pb-safe px-safe transition-colors duration-75 ${
         strobeLight
           ? 'bg-white text-[#111318]'
           : 'bg-[#111318] text-white'

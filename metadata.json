@@ -1,0 +1,6 @@
+{
+  "name": "PingBack — Find My Phone",
+  "description": "Find your lost phone instantly by clapping or saying OK Google, phone, or mobile to trigger a loud ringtone, vibration, and camera flash.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

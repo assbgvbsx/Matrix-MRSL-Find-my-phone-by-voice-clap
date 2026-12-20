@@ -1,0 +1,143 @@
+import React, { useEffect, useRef } from 'react';
+import { AcousticMetrics, sensitivityToThreshold } from '../lib/clapDetector';
+
+interface AcousticMeterProps {
+  isArmed: boolean;
+  metrics: AcousticMetrics | null;
+  sensitivity: number;
+  darkMode: boolean;
+  height?: number;
+}
+
+export const AcousticMeter: React.FC<AcousticMeterProps> = ({
+  isArmed,
+  metrics,
+  sensitivity,
+  darkMode,
+  height = 136,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const metricsRef = useRef<AcousticMetrics | null>(metrics);
+  const armedRef = useRef(isArmed);
+  const sensRef = useRef(sensitivity);
+  const darkRef = useRef(darkMode);
+
+  metricsRef.current = metrics;
+  armedRef.current = isArmed;
+  sensRef.current = sensitivity;
+  darkRef.current = darkMode;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let rafId = 0;
+    const barCount = 36;
+    const smoothed = new Float32Array(barCount);
+
+    const draw = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rect = canvas.getBoundingClientRect();
+      const w = Math.max(200, Math.floor(rect.width));
+      const h = Math.max(80, Math.floor(rect.height));
+
+      if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+        canvas.width = Math.floor(w * dpr);
+        canvas.height = Math.floor(h * dpr);
+      }
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      const isDark = darkRef.current;
+      const armed = armedRef.current;
+      const m = metricsRef.current;
+      const threshold = sensitivityToThreshold(sensRef.current);
+
+      const gridColor = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(17,19,24,0.06)';
+      const idleBarColor = isDark ? 'rgba(255,255,255,0.14)' : 'rgba(17,19,24,0.12)';
+      const activeBarColor = isDark ? '#F3F4F6' : '#111318';
+      const spikeBarColor = '#E54823';
+      const thresholdColor = '#E54823';
+
+      // Baseline horizontal guides
+      ctx.strokeStyle = gridColor;
+      ctx.lineWidth = 1;
+      for (const ratio of [0.25, 0.5, 0.75]) {
+        const y = Math.round(h * ratio) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+
+      // Draw vertical frequency/energy bars
+      const gap = 4;
+      const barW = Math.max(2, (w - gap * (barCount - 1)) / barCount);
+
+      for (let i = 0; i < barCount; i++) {
+        let target = 0.05;
+        if (armed && m && m.spectrum.length > 0) {
+          const binIdx = Math.min(m.spectrum.length - 1, Math.floor((i / barCount) * m.spectrum.length));
+          const freqVal = m.spectrum[binIdx] / 255;
+          // Blend instantaneous peak lightly into center bars so claps visibly punch
+          const centerWeight = 1 - Math.abs(i / (barCount - 1) - 0.5) * 1.1;
+          target = Math.min(1, Math.max(0.05, freqVal * 0.85 + m.peak * 0.4 * Math.max(0, centerWeight)));
+        } else if (!armed) {
+          // Calm flat resting horizon
+          target = 0.06 + Math.sin(i * 0.45) * 0.015;
+        }
+        smoothed[i] = smoothed[i] + (target - smoothed[i]) * (armed ? 0.38 : 0.14);
+
+        const barH = Math.max(4, smoothed[i] * (h - 14));
+        const x = i * (barW + gap);
+        const y = h - barH;
+        const isAboveThreshold = armed && smoothed[i] >= threshold;
+
+        ctx.fillStyle = !armed ? idleBarColor : isAboveThreshold ? spikeBarColor : activeBarColor;
+        const r = Math.min(barW / 2, 3);
+        ctx.beginPath();
+        ctx.roundRect(x, y, barW, barH, [r, r, 1, 1]);
+        ctx.fill();
+      }
+
+      // Draw clap threshold dashed line
+      const threshY = Math.round(h - threshold * (h - 14)) + 0.5;
+      ctx.save();
+      ctx.strokeStyle = armed ? thresholdColor : isDark ? 'rgba(229,72,35,0.45)' : 'rgba(229,72,35,0.5)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.moveTo(0, threshY);
+      ctx.lineTo(w, threshY);
+      ctx.stroke();
+      ctx.restore();
+
+      // Label threshold cleanly inside canvas corner
+      ctx.font = '500 10px "JetBrains Mono", monospace';
+      ctx.fillStyle = thresholdColor;
+      ctx.textAlign = 'right';
+      ctx.fillText(
+        `Clap trigger ${Math.round(threshold * 100)}%`,
+        w - 2,
+        Math.max(12, threshY - 6)
+      );
+
+      rafId = window.requestAnimationFrame(draw);
+    };
+
+    rafId = window.requestAnimationFrame(draw);
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      style={{ height: `${height}px` }}
+      className="block w-full rounded-xl"
+      aria-label="Live microphone acoustic meter with clap threshold indicator"
+    />
+  );
+};

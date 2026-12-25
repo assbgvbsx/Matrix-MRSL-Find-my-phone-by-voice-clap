@@ -12,16 +12,23 @@ import {
 } from 'lucide-react';
 import { createPinVerifier, isSafeExternalUrl, verifyPin } from '../lib/security';
 import {
+  AudioEvidenceClip,
+  DeviceIdentity,
   FindChecklistState,
   GeminiPresetSuggestion,
   GeminiRecoveryPlan,
   GpsSnapshot,
+  IntruderSnapshot,
   PinVerifier,
   PingBackSettings,
   RecoveryCard,
 } from '../types';
+import { DeviceIdentityCard } from './DeviceIdentityCard';
+import { EmergencyEvidenceCard } from './EmergencyEvidenceCard';
 import { PinPad } from './PinPad';
+import { SecurityShieldPanel } from './SecurityShieldPanel';
 import { ToggleSwitch } from './ToggleSwitch';
+import { TrackerDetectorCard } from './TrackerDetectorCard';
 
 const FIND_MY_DEVICE_URL = 'https://www.google.com/android/find/';
 
@@ -39,40 +46,108 @@ const RECOVERY_EXAMPLES = [
 
 interface FindPrivacyViewProps {
   settings: PingBackSettings;
+  deviceIdentity: DeviceIdentity;
   recoveryCard: RecoveryCard;
   gpsSnapshot: GpsSnapshot | null;
   checklist: FindChecklistState;
   pinVerifier: PinVerifier | null;
+  duressPinVerifier: PinVerifier | null;
   vaultUnlocked: boolean;
+  motionSupported: boolean;
+  motionCountdown: number;
+  chargerSupported: boolean;
+  isCharging: boolean | null;
+  batteryPct: number | null;
+  intruderSnapshots: IntruderSnapshot[];
+  evidenceClips: AudioEvidenceClip[];
+  liveTracking: boolean;
+  livePointsCount: number;
+  liveGpsNote: string | null;
+  recordingAudio: boolean;
+  recordingSeconds: number;
+  audioNote: string | null;
+  securityNote: string | null;
   onUnlockVault: () => void;
   onLockVault: () => void;
   onUpdateSettings: (patch: Partial<PingBackSettings>) => void;
+  onUpdateDeviceIdentity: (identity: DeviceIdentity) => void;
+  onToggleMotionAlarm: (enabled: boolean) => void;
+  onToggleCollisionAlarm: (enabled: boolean) => void;
+  onToggleLiveTracking: () => void;
+  onStartAudioRecording: () => void;
+  onStopAudioRecording: () => void;
+  onDeleteEvidenceClip: (id: string) => void;
+  onClearEvidenceClips: () => void;
+  onTriggerSos: () => void;
+  onTriggerTestBeacon?: () => void;
+  onTestSelfie?: () => void;
+  onEnterFakePowerOff: () => void;
+  onEnterFakeAirplane: () => void;
+  onDuressTriggered: (context: string) => void;
+  onDeleteSnapshot: (id: string) => void;
+  onClearSnapshots: () => void;
   onUpdateRecoveryCard: (card: RecoveryCard) => void;
   onSaveGpsSnapshot: (snapshot: GpsSnapshot) => void;
   onClearGpsSnapshot: () => void;
   onUpdateChecklist: (state: FindChecklistState) => void;
   onSetPinVerifier: (verifier: PinVerifier) => void;
   onRemovePinVerifier: () => void;
+  onSetDuressPinVerifier: (verifier: PinVerifier) => void;
+  onRemoveDuressPinVerifier: () => void;
   onApplyGeminiPreset: (preset: GeminiPresetSuggestion) => void;
   onWipeAllData: () => Promise<void>;
 }
 
 export const FindPrivacyView: React.FC<FindPrivacyViewProps> = ({
   settings,
+  deviceIdentity,
   recoveryCard,
   gpsSnapshot,
   checklist,
   pinVerifier,
+  duressPinVerifier,
   vaultUnlocked,
+  motionSupported,
+  motionCountdown,
+  chargerSupported,
+  isCharging,
+  batteryPct,
+  intruderSnapshots,
+  evidenceClips,
+  liveTracking,
+  livePointsCount,
+  liveGpsNote,
+  recordingAudio,
+  recordingSeconds,
+  audioNote,
+  securityNote,
   onUnlockVault,
   onLockVault,
   onUpdateSettings,
+  onUpdateDeviceIdentity,
+  onToggleMotionAlarm,
+  onToggleCollisionAlarm,
+  onToggleLiveTracking,
+  onStartAudioRecording,
+  onStopAudioRecording,
+  onDeleteEvidenceClip,
+  onClearEvidenceClips,
+  onTriggerSos,
+  onTriggerTestBeacon,
+  onTestSelfie,
+  onEnterFakePowerOff,
+  onEnterFakeAirplane,
+  onDuressTriggered,
+  onDeleteSnapshot,
+  onClearSnapshots,
   onUpdateRecoveryCard,
   onSaveGpsSnapshot,
   onClearGpsSnapshot,
   onUpdateChecklist,
   onSetPinVerifier,
   onRemovePinVerifier,
+  onSetDuressPinVerifier,
+  onRemoveDuressPinVerifier,
   onApplyGeminiPreset,
   onWipeAllData,
 }) => {
@@ -95,7 +170,9 @@ export const FindPrivacyView: React.FC<FindPrivacyViewProps> = ({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // PIN & security state
-  const [pinModal, setPinModal] = useState<'setup-first' | 'setup-confirm' | null>(null);
+  const [pinModal, setPinModal] = useState<
+    'setup-first' | 'setup-confirm' | 'duress-first' | 'duress-confirm' | null
+  >(null);
   const [pendingPin, setPendingPin] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [unlockError, setUnlockError] = useState<string | null>(null);
@@ -235,15 +312,45 @@ export const FindPrivacyView: React.FC<FindPrivacyViewProps> = ({
     setPinModal(null);
   };
 
+  const handleFirstDuressPin = async (pin: string) => {
+    if (pinVerifier && (await verifyPin(pin, pinVerifier))) {
+      setPinError('Choose a different PIN from your main PIN.');
+      return;
+    }
+    setPendingPin(pin);
+    setPinError(null);
+    setPinModal('duress-confirm');
+  };
+
+  const handleConfirmDuressPin = async (pin: string) => {
+    if (pin !== pendingPin) {
+      setPinError('PINs did not match. Try again.');
+      setPinModal('duress-first');
+      setPendingPin('');
+      return;
+    }
+    const verifier = await createPinVerifier(pin);
+    onSetDuressPinVerifier(verifier);
+    setPendingPin('');
+    setPinError(null);
+    setPinModal(null);
+  };
+
   const handleUnlockAttempt = async (pin: string) => {
     if (!pinVerifier) return;
     const ok = await verifyPin(pin, pinVerifier);
     if (ok) {
       setUnlockError(null);
       onUnlockVault();
-    } else {
-      setUnlockError('Incorrect PIN. Please try again.');
+      return;
     }
+    if (duressPinVerifier && (await verifyPin(pin, duressPinVerifier))) {
+      setUnlockError(null);
+      onDuressTriggered('Duress PIN entered on Security Vault');
+      onUnlockVault();
+      return;
+    }
+    setUnlockError('Incorrect PIN. Please try again.');
   };
 
   const handleConfirmWipe = async () => {
@@ -265,6 +372,64 @@ export const FindPrivacyView: React.FC<FindPrivacyViewProps> = ({
 
   return (
     <div className="space-y-6">
+      <SecurityShieldPanel
+        settings={settings}
+        deviceIdentity={deviceIdentity}
+        motionSupported={motionSupported}
+        motionCountdown={motionCountdown}
+        chargerSupported={chargerSupported}
+        isCharging={isCharging}
+        batteryPct={batteryPct}
+        gpsSnapshot={gpsSnapshot}
+        intruderSnapshots={intruderSnapshots}
+        securityNote={securityNote}
+        hasPinLock={Boolean(pinVerifier)}
+        hasDuressPin={Boolean(duressPinVerifier)}
+        onUpdateSettings={onUpdateSettings}
+        onToggleMotionAlarm={onToggleMotionAlarm}
+        onToggleCollisionAlarm={onToggleCollisionAlarm}
+        onTriggerSos={onTriggerSos}
+        onTestSelfie={onTestSelfie}
+        onEnterFakePowerOff={onEnterFakePowerOff}
+        onEnterFakeAirplane={onEnterFakeAirplane}
+        onDeleteSnapshot={onDeleteSnapshot}
+        onClearSnapshots={onClearSnapshots}
+      />
+
+      <EmergencyEvidenceCard
+        settings={settings}
+        deviceIdentity={deviceIdentity}
+        gpsSnapshot={gpsSnapshot}
+        pinVerifier={pinVerifier}
+        duressPinVerifier={duressPinVerifier}
+        liveTracking={liveTracking}
+        livePointsCount={livePointsCount}
+        liveGpsNote={liveGpsNote}
+        evidenceClips={evidenceClips}
+        recordingAudio={recordingAudio}
+        recordingSeconds={recordingSeconds}
+        audioNote={audioNote}
+        onToggleLiveTracking={onToggleLiveTracking}
+        onStartAudioRecording={onStartAudioRecording}
+        onStopAudioRecording={onStopAudioRecording}
+        onDeleteEvidenceClip={onDeleteEvidenceClip}
+        onClearEvidenceClips={onClearEvidenceClips}
+      />
+
+      <DeviceIdentityCard
+        identity={deviceIdentity}
+        gpsSnapshot={gpsSnapshot}
+        recoveryCard={recoveryCard}
+        onUpdateIdentity={onUpdateDeviceIdentity}
+      />
+
+      <TrackerDetectorCard
+        deviceIdentity={deviceIdentity}
+        gpsSnapshot={gpsSnapshot}
+        recoveryCard={recoveryCard}
+        onTriggerTestBeacon={onTriggerTestBeacon ?? onTriggerSos}
+      />
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left Column: Google Find My Device + Local Recovery Card */}
         <div className="space-y-6 lg:col-span-6">
@@ -384,7 +549,7 @@ export const FindPrivacyView: React.FC<FindPrivacyViewProps> = ({
                   Device readiness checklist
                 </p>
                 <span className="font-mono text-xs tabular-nums text-[#6B7280] dark:text-[#9CA3AF]">
-                  {checklistCompleted}/4 ready
+                  {checklistCompleted}/6 ready
                 </span>
               </div>
               <div className="mt-3 divide-y divide-[#ECEEF2] dark:divide-[#242934]">
@@ -393,6 +558,8 @@ export const FindPrivacyView: React.FC<FindPrivacyViewProps> = ({
                   { key: 'findMyDeviceOn', label: 'Google Find My Device enabled on your account' },
                   { key: 'offlineFindingOn', label: 'Find your offline devices enabled (Android)' },
                   { key: 'lockScreenInfoSet', label: 'Backup contact info added to phone lock screen' },
+                  { key: 'otpHiddenOnLock', label: 'Hide sensitive OTP notifications on lock screen' },
+                  { key: 'simPinEnabled', label: 'SIM card lock PIN enabled in Android Security' },
                 ].map((item) => {
                   const checked = checklist[item.key as keyof FindChecklistState];
                   return (
@@ -640,6 +807,45 @@ export const FindPrivacyView: React.FC<FindPrivacyViewProps> = ({
                         </div>
                       </div>
                     )}
+                  </div>
+
+                  {/* Duress / Emergency Silent PIN */}
+                  <div className="py-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-[#111318] dark:text-white">
+                          Emergency Duress PIN
+                        </p>
+                        <p className="mt-0.5 text-xs text-[#6B7280] dark:text-[#9CA3AF]">
+                          {duressPinVerifier
+                            ? `${duressPinVerifier.length}-digit silent PIN active · saves local selfie & GPS quietly`
+                            : 'Optional second PIN that appears to unlock while silently logging GPS & intruder photo.'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPendingPin('');
+                            setPinError(null);
+                            setPinModal('duress-first');
+                          }}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#D8DCE3] bg-[#F8F9FB] px-3 text-xs font-medium text-[#111318] hover:bg-[#ECEFF3] whitespace-nowrap dark:border-[#2C313B] dark:bg-[#1E222C] dark:text-white"
+                        >
+                          <KeyRound className="h-3.5 w-3.5 text-[#E54823]" aria-hidden="true" />
+                          <span>{duressPinVerifier ? 'Change' : 'Set Duress PIN'}</span>
+                        </button>
+                        {duressPinVerifier && (
+                          <button
+                            type="button"
+                            onClick={onRemoveDuressPinVerifier}
+                            className="min-h-[40px] rounded-lg px-2.5 text-xs font-medium text-[#6B7280] hover:text-[#E54823] dark:text-[#9CA3AF]"
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
 
                   {/* Plain data boundary summary */}
@@ -933,15 +1139,35 @@ export const FindPrivacyView: React.FC<FindPrivacyViewProps> = ({
           <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-xl dark:bg-[#161920]">
             <PinPad
               key={pinModal}
-              title={pinModal === 'setup-first' ? 'Choose a 4–6 digit PIN' : 'Confirm your PIN'}
+              title={
+                pinModal === 'setup-first'
+                  ? 'Choose a 4–6 digit PIN'
+                  : pinModal === 'setup-confirm'
+                    ? 'Confirm your PIN'
+                    : pinModal === 'duress-first'
+                      ? 'Choose a Duress PIN'
+                      : 'Confirm Duress PIN'
+              }
               subtitle={
                 pinModal === 'setup-first'
                   ? 'Hashed locally with Web Crypto. Never uploaded.'
-                  : 'Re-enter the same PIN to save it.'
+                  : pinModal === 'duress-first'
+                    ? 'Must differ from your main PIN. Unlocks silently while capturing local GPS & selfie.'
+                    : 'Re-enter the same PIN to save it.'
               }
-              submitLabel={pinModal === 'setup-first' ? 'Next' : 'Save PIN'}
+              submitLabel={
+                pinModal === 'setup-first' || pinModal === 'duress-first' ? 'Next' : 'Save PIN'
+              }
               error={pinError}
-              onSubmit={pinModal === 'setup-first' ? handleFirstPin : handleConfirmPin}
+              onSubmit={
+                pinModal === 'setup-first'
+                  ? handleFirstPin
+                  : pinModal === 'setup-confirm'
+                    ? handleConfirmPin
+                    : pinModal === 'duress-first'
+                      ? (pin) => void handleFirstDuressPin(pin)
+                      : (pin) => void handleConfirmDuressPin(pin)
+              }
               onCancel={() => {
                 setPinModal(null);
                 setPendingPin('');

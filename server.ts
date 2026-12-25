@@ -23,7 +23,7 @@ const VALID_TONE_PRESETS = new Set([
   'sonar-beacon',
 ]);
 const VALID_VIBRATION_PATTERNS = new Set(['pulse', 'sos', 'heartbeat', 'buzz']);
-const VALID_FLASH_CADENCES = new Set(['strobe', 'double', 'steady']);
+const VALID_FLASH_CADENCES = new Set(['strobe', 'double', 'steady', 'sos']);
 const VALID_AUTO_STOPS = new Set([0, 15, 30, 60]);
 
 // Lightweight in-memory rate limiter (text-only helper protection)
@@ -34,6 +34,11 @@ const RATE_LIMIT_WINDOW_MS = 60_000;
 function checkRateLimit(req: Request, res: Response, next: NextFunction): void {
   const key = req.ip || 'local';
   const now = Date.now();
+  if (rateBuckets.size > 250) {
+    for (const [bucketKey, bucket] of rateBuckets) {
+      if (now > bucket.resetAt) rateBuckets.delete(bucketKey);
+    }
+  }
   const existing = rateBuckets.get(key);
   if (!existing || now > existing.resetAt) {
     rateBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
@@ -345,7 +350,11 @@ async function startServer() {
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        watch: null,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

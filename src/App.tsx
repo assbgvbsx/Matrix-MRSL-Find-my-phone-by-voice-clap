@@ -11,32 +11,70 @@ import {
 import { AcousticMetrics, ClapDetector } from './lib/clapDetector';
 import { alertEngine, detectCapabilities } from './lib/alertEngine';
 import {
+  clearDeviceIdentity,
+  clearDuressPinVerifier,
+  clearEvidenceClips,
   clearGpsSnapshot,
+  clearIntruderSnapshots,
   clearPinVerifier,
+  deleteEvidenceClip,
+  deleteIntruderSnapshot,
+  loadDeviceIdentity,
+  loadDuressPinVerifier,
+  loadEvidenceClips,
   loadFindChecklist,
   loadGpsSnapshot,
   loadHistory,
+  loadIntruderSnapshots,
   loadPinVerifier,
   loadRecoveryCard,
   loadSettings,
+  saveDeviceIdentity,
+  saveDuressPinVerifier,
+  saveEvidenceClip,
   saveFindChecklist,
   saveGpsSnapshot,
   saveHistory,
+  saveIntruderSnapshot,
   savePinVerifier,
   saveRecoveryCard,
   saveSettings,
   wipeAllLocalData,
 } from './lib/storage';
+import { recordLocalAudioClip } from './lib/evidenceRecorder';
 import { VoiceDetector } from './lib/voiceDetector';
 import {
+  getNativeGuardStatus,
+  NativeGuardStatus,
+  requestBatteryOptimizationExemption,
+  startNativeBackgroundGuard,
+  stopNativeAlert,
+  stopNativeBackgroundGuard,
+  syncNativeSecurityGuards,
+  triggerNativeSosAlert,
+  triggerNativeTestAlert,
+} from './lib/nativeBridge';
+import {
+  BatteryManagerLike,
+  captureIntruderSelfie,
+  getBatteryManager,
+  isBatteryApiSupported,
+  isMotionSupported,
+  requestMotionPermission,
+} from './lib/securitySensors';
+import {
   ActiveAlertInfo,
+  AudioEvidenceClip,
+  DEFAULT_DEVICE_IDENTITY,
   DEFAULT_FIND_CHECKLIST,
   DEFAULT_RECOVERY_CARD,
   DEFAULT_SETTINGS,
+  DeviceIdentity,
   FindChecklistState,
   GeminiPresetSuggestion,
   GpsSnapshot,
   HistoryEntry,
+  IntruderSnapshot,
   NavTab,
   PinVerifier,
   PingBackSettings,
@@ -46,6 +84,9 @@ import {
 } from './types';
 import { AlertOverlay } from './components/AlertOverlay';
 import { AlertView } from './components/AlertView';
+import { CollisionCountdownOverlay } from './components/CollisionCountdownOverlay';
+import { FakeAirplaneOverlay } from './components/FakeAirplaneOverlay';
+import { FakePowerOffOverlay } from './components/FakePowerOffOverlay';
 import { FindPrivacyView } from './components/FindPrivacyView';
 import { HistoryView } from './components/HistoryView';
 import { MonitorView } from './components/MonitorView';
@@ -62,17 +103,21 @@ const NAV_ITEMS: { id: NavTab; label: string; icon: React.ComponentType<{ classN
   { id: 'monitor', label: 'Monitor', icon: Radio },
   { id: 'triggers', label: 'Triggers', icon: SlidersHorizontal },
   { id: 'alert', label: 'Alert', icon: BellRing },
-  { id: 'find', label: 'Find', icon: Shield },
+  { id: 'find', label: 'Security', icon: Shield },
   { id: 'history', label: 'History', icon: Clock },
 ];
 
 export default function App() {
   const [settings, setSettings] = useState<PingBackSettings>(() => loadSettings());
+  const [deviceIdentity, setDeviceIdentity] = useState<DeviceIdentity>(() => loadDeviceIdentity());
   const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
   const [recoveryCard, setRecoveryCard] = useState<RecoveryCard>(() => loadRecoveryCard());
   const [gpsSnapshot, setGpsSnapshot] = useState<GpsSnapshot | null>(() => loadGpsSnapshot());
   const [checklist, setChecklist] = useState<FindChecklistState>(() => loadFindChecklist());
   const [pinVerifier, setPinVerifier] = useState<PinVerifier | null>(() => loadPinVerifier());
+  const [duressPinVerifier, setDuressPinVerifier] = useState<PinVerifier | null>(() =>
+    loadDuressPinVerifier()
+  );
   const [vaultUnlocked, setVaultUnlocked] = useState(false);
 
   const [activeTab, setActiveTab] = useState<NavTab>('monitor');
@@ -93,7 +138,43 @@ export default function App() {
   const [torchStatus, setTorchStatus] = useState<'active' | 'unsupported' | 'denied' | 'off'>('off');
   const [wakeLockActive, setWakeLockActive] = useState(false);
 
+  const [nativeStatus, setNativeStatus] = useState<NativeGuardStatus | null>(null);
+  const [nativeBusy, setNativeBusy] = useState(false);
+  const [nativeFeedback, setNativeFeedback] = useState<string | null>(null);
+
+  // Anti-theft security suite state
+  const [motionCountdown, setMotionCountdown] = useState(0);
+  const [collisionCountdown, setCollisionCountdown] = useState(0);
+  const [isCharging, setIsCharging] = useState<boolean | null>(null);
+  const [batteryPct, setBatteryPct] = useState<number | null>(null);
+  const [intruderSnapshots, setIntruderSnapshots] = useState<IntruderSnapshot[]>([]);
+  const [evidenceClips, setEvidenceClips] = useState<AudioEvidenceClip[]>([]);
+  const [liveTracking, setLiveTracking] = useState(false);
+  const [livePointsCount, setLivePointsCount] = useState(0);
+  const [liveGpsNote, setLiveGpsNote] = useState<string | null>(null);
+  const [recordingAudio, setRecordingAudio] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [audioNote, setAudioNote] = useState<string | null>(null);
+  const [securityNote, setSecurityNote] = useState<string | null>(null);
+  const [fakePowerOffActive, setFakePowerOffActive] = useState(false);
+  const [fakeAirplaneActive, setFakeAirplaneActive] = useState(false);
+
   const capabilities = useMemo(() => detectCapabilities(), []);
+  const motionSupported = useMemo(() => isMotionSupported(), []);
+  const chargerSupported = useMemo(
+    () => Boolean(nativeStatus?.isNativeAndroid) || isBatteryApiSupported(),
+    [nativeStatus?.isNativeAndroid]
+  );
+
+  const motionTimerRef = useRef<number | null>(null);
+  const motionArmedAtRef = useRef<number>(0);
+  const collisionTimerRef = useRef<number | null>(null);
+  const collisionCooldownUntilRef = useRef<number>(0);
+  const geoWatchIdRef = useRef<number | null>(null);
+  const stopAudioClipRef = useRef<(() => void) | null>(null);
+  const audioTimerRef = useRef<number | null>(null);
+  const prevChargingRef = useRef<boolean | null>(null);
+  const lowBatterySavedRef = useRef(false);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -107,6 +188,59 @@ export default function App() {
   const unmuteTimerRef = useRef<number | null>(null);
   const clapResetTimerRef = useRef<number | null>(null);
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
+  const nativeSyncTimerRef = useRef<number | null>(null);
+  const screenStrobeTimerRef = useRef<number | null>(null);
+
+  const refreshNativeStatus = useCallback(async () => {
+    const status = await getNativeGuardStatus();
+    setNativeStatus(status);
+    return status;
+  }, []);
+
+  useEffect(() => {
+    void refreshNativeStatus();
+    void loadIntruderSnapshots().then(setIntruderSnapshots);
+    void loadEvidenceClips().then(setEvidenceClips);
+  }, [refreshNativeStatus]);
+
+  // Keep running native screen-off service aligned with user trigger/alert/security settings
+  useEffect(() => {
+    if (!nativeStatus?.isNativeAndroid) return;
+    if (nativeSyncTimerRef.current !== null) {
+      window.clearTimeout(nativeSyncTimerRef.current);
+    }
+    nativeSyncTimerRef.current = window.setTimeout(() => {
+      if (nativeStatus.serviceRunning) {
+        void startNativeBackgroundGuard(settingsRef.current);
+      } else {
+        void syncNativeSecurityGuards(settingsRef.current);
+      }
+    }, 350);
+    return () => {
+      if (nativeSyncTimerRef.current !== null) {
+        window.clearTimeout(nativeSyncTimerRef.current);
+        nativeSyncTimerRef.current = null;
+      }
+    };
+  }, [
+    nativeStatus?.isNativeAndroid,
+    nativeStatus?.serviceRunning,
+    settings.clapSensitivity,
+    settings.clapCount,
+    settings.clapWindowMs,
+    settings.vibrationEnabled,
+    settings.vibrationPattern,
+    settings.cameraTorchEnabled,
+    settings.flashCadence,
+    settings.alertMode,
+    settings.autoStopSeconds,
+    settings.volume,
+    settings.chargerAlarmEnabled,
+    settings.motionAlarmEnabled,
+    settings.motionSensitivity,
+    settings.collisionAlarmEnabled,
+    settings.collisionSensitivity,
+  ]);
 
   // Sync theme to <html> and meta theme-color
   useEffect(() => {
@@ -134,6 +268,10 @@ export default function App() {
   useEffect(() => {
     saveFindChecklist(checklist);
   }, [checklist]);
+
+  useEffect(() => {
+    saveDeviceIdentity(deviceIdentity);
+  }, [deviceIdentity]);
 
   // Live-update running detector configurations
   useEffect(() => {
@@ -222,7 +360,12 @@ export default function App() {
       window.clearTimeout(autoStopTimerRef.current);
       autoStopTimerRef.current = null;
     }
+    if (screenStrobeTimerRef.current !== null) {
+      window.clearInterval(screenStrobeTimerRef.current);
+      screenStrobeTimerRef.current = null;
+    }
     alertEngine.stopAlert();
+    void stopNativeAlert();
     setFlashOn(false);
     setTorchStatus('off');
 
@@ -250,8 +393,17 @@ export default function App() {
     }, 900);
   }, []);
 
+  const captureAndStoreIntruder = useCallback(async (reason: string) => {
+    if (!settingsRef.current.intruderSelfieEnabled) return;
+    const snap = await captureIntruderSelfie(reason);
+    if (snap) {
+      await saveIntruderSnapshot(snap);
+      setIntruderSnapshots((prev) => [snap, ...prev].slice(0, 15));
+    }
+  }, []);
+
   const triggerAlert = useCallback(
-    (source: TriggerSource, detail: string, peakLevel?: number) => {
+    (source: TriggerSource, detail: string, peakLevel?: number, skipHardware = false) => {
       if (activeAlertRef.current) return;
 
       clapDetectorRef.current?.setMuted(true);
@@ -259,6 +411,8 @@ export default function App() {
       setClapTickCount(0);
 
       const s = settingsRef.current;
+      const isSos = source === 'sos' || source === 'collision';
+      const isSecurity = source === 'motion' || source === 'charger' || source === 'intruder';
       const alertInfo: ActiveAlertInfo = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         source,
@@ -268,32 +422,255 @@ export default function App() {
       };
       setActiveAlert(alertInfo);
 
-      void alertEngine.startAlert({
-        tonePreset: s.tonePreset,
-        alertMode: s.alertMode,
-        volume: s.volume,
-        vibrationEnabled: s.vibrationEnabled,
-        vibrationPattern: s.vibrationPattern,
-        cameraTorchEnabled: s.cameraTorchEnabled,
-        flashCadence: s.flashCadence,
-        onTorchStatus: (status) => setTorchStatus(status),
-        onFlashTick: (on) => setFlashOn(on),
-      });
+      if (isSecurity) {
+        void captureAndStoreIntruder(detail);
+      }
+
+      if (screenStrobeTimerRef.current !== null) {
+        window.clearInterval(screenStrobeTimerRef.current);
+        screenStrobeTimerRef.current = null;
+      }
+
+      if (skipHardware) {
+        // Native Android foreground service owns audio, max vibration, and rear LED torch
+        // to avoid dual sirens and WebView getUserMedia killing CameraManager.setTorchMode.
+        setTorchStatus(isSos || s.cameraTorchEnabled ? 'active' : 'off');
+        let lit = false;
+        setFlashOn(true);
+        lit = true;
+        screenStrobeTimerRef.current = window.setInterval(() => {
+          lit = !lit;
+          setFlashOn(lit);
+        }, 280);
+      } else {
+        void alertEngine.startAlert({
+          tonePreset: isSos ? 'alert-siren' : s.tonePreset,
+          alertMode: isSos || isSecurity ? 'ringtone' : s.alertMode,
+          volume: isSos ? 100 : s.volume,
+          vibrationEnabled: isSos ? true : s.vibrationEnabled,
+          vibrationPattern: isSos ? 'sos' : s.vibrationPattern,
+          cameraTorchEnabled: isSos ? true : s.cameraTorchEnabled,
+          flashCadence: isSos ? 'sos' : s.flashCadence,
+          onTorchStatus: (status) => setTorchStatus(status),
+          onFlashTick: (on) => setFlashOn(on),
+        });
+      }
 
       if (autoStopTimerRef.current !== null) {
         window.clearTimeout(autoStopTimerRef.current);
       }
-      if (s.autoStopSeconds > 0) {
+      if (!isSos && s.autoStopSeconds > 0) {
         autoStopTimerRef.current = window.setTimeout(() => {
           stopAlert();
         }, s.autoStopSeconds * 1000);
       }
     },
-    [stopAlert]
+    [stopAlert, captureAndStoreIntruder]
   );
 
   const triggerAlertRef = useRef(triggerAlert);
   triggerAlertRef.current = triggerAlert;
+
+  // Web DeviceMotion anti-theft alarm listener (with 3-second arming grace period)
+  useEffect(() => {
+    if (!settings.motionAlarmEnabled) {
+      if (motionTimerRef.current !== null) {
+        window.clearInterval(motionTimerRef.current);
+        motionTimerRef.current = null;
+      }
+      setMotionCountdown(0);
+      return;
+    }
+
+    let lastX = 0;
+    let lastY = 0;
+    let lastZ = 0;
+    let hasBase = false;
+
+    const handleMotion = (event: DeviceMotionEvent) => {
+      if (activeAlertRef.current) return;
+      if (Date.now() < motionArmedAtRef.current) return;
+      const acc = event.accelerationIncludingGravity;
+      if (!acc || acc.x === null || acc.y === null || acc.z === null) return;
+      if (!hasBase) {
+        lastX = acc.x;
+        lastY = acc.y;
+        lastZ = acc.z;
+        hasBase = true;
+        return;
+      }
+      const dx = Math.abs(acc.x - lastX);
+      const dy = Math.abs(acc.y - lastY);
+      const dz = Math.abs(acc.z - lastZ);
+      const delta = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      lastX = lastX * 0.85 + acc.x * 0.15;
+      lastY = lastY * 0.85 + acc.y * 0.15;
+      lastZ = lastZ * 0.85 + acc.z * 0.15;
+
+      const threshold = 5.2 - (settingsRef.current.motionSensitivity / 100) * 3.8;
+      if (delta > threshold) {
+        triggerAlertRef.current('motion', 'Phone moved! Anti-theft motion alarm triggered.');
+      }
+    };
+
+    window.addEventListener('devicemotion', handleMotion);
+    return () => {
+      window.removeEventListener('devicemotion', handleMotion);
+    };
+  }, [settings.motionAlarmEnabled]);
+
+  const cancelCollisionCountdown = useCallback(() => {
+    if (collisionTimerRef.current !== null) {
+      window.clearInterval(collisionTimerRef.current);
+      collisionTimerRef.current = null;
+    }
+    collisionCooldownUntilRef.current = Date.now() + 3000;
+    setCollisionCountdown(0);
+  }, []);
+
+  const escalateCollisionSos = useCallback(() => {
+    if (collisionTimerRef.current !== null) {
+      window.clearInterval(collisionTimerRef.current);
+      collisionTimerRef.current = null;
+    }
+    setCollisionCountdown(0);
+    if (nativeStatus?.isNativeAndroid) {
+      void triggerNativeSosAlert(settingsRef.current);
+      triggerAlertRef.current(
+        'collision',
+        'Car collision impact detected — SOS siren & beacon active.',
+        undefined,
+        true
+      );
+      return;
+    }
+    alertEngine.unlockAudio();
+    triggerAlertRef.current(
+      'collision',
+      'Car collision impact detected — SOS siren & beacon active.'
+    );
+  }, [nativeStatus?.isNativeAndroid]);
+
+  // Car Collision Detection high-G impact listener (with 15s "Are you OK?" countdown)
+  useEffect(() => {
+    if (!settings.collisionAlarmEnabled) {
+      if (collisionTimerRef.current !== null) {
+        window.clearInterval(collisionTimerRef.current);
+        collisionTimerRef.current = null;
+      }
+      setCollisionCountdown(0);
+      return;
+    }
+
+    const handleImpact = (event: DeviceMotionEvent) => {
+      if (activeAlertRef.current || collisionTimerRef.current !== null) return;
+      if (Date.now() < collisionCooldownUntilRef.current) return;
+      const acc = event.accelerationIncludingGravity;
+      if (!acc || acc.x === null || acc.y === null || acc.z === null) return;
+      const mag = Math.sqrt(acc.x * acc.x + acc.y * acc.y + acc.z * acc.z);
+      // 1% => ~46 m/s² (~4.7G hard crash), 55% => ~32 m/s² (~3.2G), 100% => ~20 m/s² (~2G)
+      const threshold = 46 - (settingsRef.current.collisionSensitivity / 100) * 26;
+      if (mag > threshold) {
+        try {
+          navigator.vibrate?.([220, 150, 220]);
+        } catch {
+          // Ignore vibrate errors
+        }
+        let left = 15;
+        setCollisionCountdown(left);
+        collisionTimerRef.current = window.setInterval(() => {
+          left -= 1;
+          if (left <= 0) {
+            escalateCollisionSos();
+          } else {
+            setCollisionCountdown(left);
+          }
+        }, 1000);
+      }
+    };
+
+    window.addEventListener('devicemotion', handleImpact);
+    return () => {
+      window.removeEventListener('devicemotion', handleImpact);
+    };
+  }, [settings.collisionAlarmEnabled, escalateCollisionSos]);
+
+  // Battery Status API watcher (charger unplug alarm + low-battery local GPS snapshot)
+  useEffect(() => {
+    let mounted = true;
+    let battery: BatteryManagerLike | null = null;
+
+    const syncBattery = () => {
+      if (!battery || !mounted) return;
+      const charging = Boolean(battery.charging);
+      const pct = Math.round((battery.level ?? 0) * 100);
+      setIsCharging(charging);
+      setBatteryPct(pct);
+
+      if (
+        prevChargingRef.current === true &&
+        charging === false &&
+        settingsRef.current.chargerAlarmEnabled &&
+        !activeAlertRef.current
+      ) {
+        triggerAlertRef.current('charger', 'Charger unplugged! Anti-theft alarm triggered.');
+      }
+      prevChargingRef.current = charging;
+
+      if (
+        settingsRef.current.lowBatterySnapshotEnabled &&
+        pct > 0 &&
+        pct <= 15 &&
+        !charging &&
+        !lowBatterySavedRef.current &&
+        navigator.geolocation
+      ) {
+        lowBatterySavedRef.current = true;
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const snap: GpsSnapshot = {
+              latitude: Number(pos.coords.latitude.toFixed(6)),
+              longitude: Number(pos.coords.longitude.toFixed(6)),
+              accuracyMeters: Math.round(pos.coords.accuracy || 0),
+              capturedAt: Date.now(),
+            };
+            setGpsSnapshot(snap);
+            saveGpsSnapshot(snap);
+          },
+          () => {},
+          { enableHighAccuracy: false, timeout: 8000 }
+        );
+      } else if (pct > 25) {
+        lowBatterySavedRef.current = false;
+      }
+    };
+
+    void getBatteryManager().then((mgr) => {
+      if (!mgr || !mounted) {
+        if (nativeStatus?.isNativeAndroid) {
+          if (typeof nativeStatus.chargerConnected === 'boolean') {
+            setIsCharging(nativeStatus.chargerConnected);
+          }
+          if (typeof nativeStatus.batteryLevel === 'number' && nativeStatus.batteryLevel >= 0) {
+            setBatteryPct(nativeStatus.batteryLevel);
+          }
+        }
+        return;
+      }
+      battery = mgr;
+      syncBattery();
+      mgr.addEventListener('chargingchange', syncBattery);
+      mgr.addEventListener('levelchange', syncBattery);
+    });
+
+    return () => {
+      mounted = false;
+      if (battery) {
+        battery.removeEventListener('chargingchange', syncBattery);
+        battery.removeEventListener('levelchange', syncBattery);
+      }
+    };
+  }, [nativeStatus?.isNativeAndroid, nativeStatus?.chargerConnected, nativeStatus?.batteryLevel]);
 
   // Screen Wake Lock management while armed
   const releaseWakeLock = useCallback(async () => {
@@ -328,13 +705,19 @@ export default function App() {
 
   useEffect(() => {
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && isArmed && settingsRef.current.keepAwake) {
-        void acquireWakeLock();
+      if (document.visibilityState === 'visible') {
+        void refreshNativeStatus();
+        if (isArmed) {
+          clapDetectorRef.current?.resumeIfSuspended();
+          if (settingsRef.current.keepAwake) {
+            void acquireWakeLock();
+          }
+        }
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [isArmed, acquireWakeLock]);
+  }, [isArmed, acquireWakeLock, refreshNativeStatus]);
 
   useEffect(() => {
     if (isArmed) {
@@ -363,7 +746,14 @@ export default function App() {
   const arm = useCallback(async () => {
     setMicError(null);
     setVoiceNote(null);
+    setNativeFeedback(null);
     alertEngine.unlockAudio();
+
+    // Prevent microphone conflict on Android when native screen-off guard owns the mic
+    if (nativeStatus?.serviceRunning) {
+      await stopNativeBackgroundGuard();
+      await refreshNativeStatus();
+    }
 
     const s = settingsRef.current;
     const detector = new ClapDetector(
@@ -431,7 +821,7 @@ export default function App() {
       detector.stop();
       setIsArmed(false);
     }
-  }, [acquireWakeLock]);
+  }, [acquireWakeLock, nativeStatus?.serviceRunning, refreshNativeStatus]);
 
   const handleToggleArm = useCallback(() => {
     if (isArmed) {
@@ -445,6 +835,59 @@ export default function App() {
     alertEngine.unlockAudio();
     triggerAlert('test', 'Manual test of ringtone, vibration, and flash');
   }, [triggerAlert]);
+
+  const handleToggleNativeGuard = useCallback(async () => {
+    setNativeFeedback(null);
+    setNativeBusy(true);
+    try {
+      if (nativeStatus?.serviceRunning) {
+        await stopNativeBackgroundGuard();
+        setNativeFeedback('Screen-off guard turned off.');
+      } else {
+        // Release WebView microphone first so Android AudioRecord can capture cleanly
+        if (isArmed) {
+          disarm();
+        }
+        const ok = await startNativeBackgroundGuard(settingsRef.current);
+        if (ok) {
+          setNativeFeedback('Screen-off offline clap guard is now running.');
+        } else {
+          setNativeFeedback('Allow Microphone permission so screen-off clap detection can start.');
+        }
+      }
+      window.setTimeout(() => {
+        void refreshNativeStatus();
+      }, 250);
+    } finally {
+      setNativeBusy(false);
+    }
+  }, [nativeStatus?.serviceRunning, isArmed, disarm, refreshNativeStatus]);
+
+  const handleRequestBatteryExemption = useCallback(async () => {
+    setNativeFeedback(null);
+    const opened = await requestBatteryOptimizationExemption();
+    if (opened) {
+      setNativeFeedback('Select "Allow" / "Unrestricted" so Android does not pause PingBack.');
+    }
+  }, []);
+
+  const handleTestNativeRingtone = useCallback(async () => {
+    setNativeFeedback(null);
+    const ok = await triggerNativeTestAlert(settingsRef.current);
+    if (ok) {
+      setNativeFeedback('Ringing your phone’s default tone with vibration and LED torch.');
+      window.setTimeout(() => {
+        void refreshNativeStatus();
+      }, 300);
+    }
+  }, [refreshNativeStatus]);
+
+  const handleStopNativeAlert = useCallback(async () => {
+    await stopNativeAlert();
+    window.setTimeout(() => {
+      void refreshNativeStatus();
+    }, 200);
+  }, [refreshNativeStatus]);
 
   const handleUpdateSettings = useCallback((patch: Partial<PingBackSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -530,18 +973,286 @@ export default function App() {
     setVaultUnlocked(false);
   }, []);
 
+  const handleSetDuressPinVerifier = useCallback((verifier: PinVerifier) => {
+    setDuressPinVerifier(verifier);
+    saveDuressPinVerifier(verifier);
+  }, []);
+
+  const handleRemoveDuressPinVerifier = useCallback(() => {
+    setDuressPinVerifier(null);
+    clearDuressPinVerifier();
+  }, []);
+
+  const handleToggleCollisionAlarm = useCallback(async (enabled: boolean) => {
+    setSecurityNote(null);
+    if (!enabled) {
+      cancelCollisionCountdown();
+      setSettings((prev) => ({ ...prev, collisionAlarmEnabled: false }));
+      return;
+    }
+    const granted = await requestMotionPermission();
+    if (!granted) {
+      setSecurityNote('Motion sensor permission was denied.');
+      return;
+    }
+    collisionCooldownUntilRef.current = Date.now() + 2000;
+    setSettings((prev) => ({ ...prev, collisionAlarmEnabled: true }));
+    setSecurityNote('Car collision detection active. Hard impacts start a 15s safety countdown.');
+  }, [cancelCollisionCountdown]);
+
+  const handleDuressTriggered = useCallback(
+    (context: string) => {
+      // Quietly log event, capture local selfie (if permitted/enabled), and snapshot local GPS
+      const entry: HistoryEntry = {
+        id: `duress-${Date.now()}`,
+        source: 'duress',
+        detail: context,
+        timestamp: Date.now(),
+        durationSec: 1,
+      };
+      setHistory((prev) => [entry, ...prev].slice(0, 50));
+      void captureAndStoreIntruder(context);
+      if (typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const snap: GpsSnapshot = {
+              latitude: Number(pos.coords.latitude.toFixed(6)),
+              longitude: Number(pos.coords.longitude.toFixed(6)),
+              accuracyMeters: Math.round(pos.coords.accuracy || 0),
+              capturedAt: Date.now(),
+            };
+            setGpsSnapshot(snap);
+            saveGpsSnapshot(snap);
+          },
+          () => {},
+          { enableHighAccuracy: false, timeout: 6000 }
+        );
+      }
+    },
+    [captureAndStoreIntruder]
+  );
+
+  const handleToggleMotionAlarm = useCallback(async (enabled: boolean) => {
+    setSecurityNote(null);
+    if (!enabled) {
+      if (motionTimerRef.current !== null) {
+        window.clearInterval(motionTimerRef.current);
+        motionTimerRef.current = null;
+      }
+      setMotionCountdown(0);
+      setSettings((prev) => ({ ...prev, motionAlarmEnabled: false }));
+      return;
+    }
+
+    const granted = await requestMotionPermission();
+    if (!granted) {
+      setSecurityNote('Motion sensor permission was denied.');
+      return;
+    }
+
+    setSettings((prev) => ({ ...prev, motionAlarmEnabled: true }));
+    motionArmedAtRef.current = Date.now() + 3000;
+    setMotionCountdown(3);
+    if (motionTimerRef.current !== null) window.clearInterval(motionTimerRef.current);
+    let left = 3;
+    motionTimerRef.current = window.setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        if (motionTimerRef.current !== null) {
+          window.clearInterval(motionTimerRef.current);
+          motionTimerRef.current = null;
+        }
+        setMotionCountdown(0);
+        setSecurityNote('Motion alarm armed. Moving the phone will sound the siren.');
+      } else {
+        setMotionCountdown(left);
+      }
+    }, 1000);
+  }, []);
+
+  const handleTriggerSos = useCallback(() => {
+    if (nativeStatus?.isNativeAndroid) {
+      void triggerNativeSosAlert(settingsRef.current);
+      triggerAlert('sos', 'SOS panic siren, Morse torch & vibration active.', undefined, true);
+      return;
+    }
+    alertEngine.unlockAudio();
+    triggerAlert('sos', 'SOS panic siren, Morse torch & vibration active.');
+  }, [triggerAlert, nativeStatus?.isNativeAndroid]);
+
+  const handleTestSelfie = useCallback(async () => {
+    setSecurityNote('Capturing local front-camera test photo...');
+    const snap = await captureIntruderSelfie('Local camera selfie test');
+    if (!snap) {
+      setSecurityNote('Camera permission denied or front camera unavailable.');
+      return;
+    }
+    await saveIntruderSnapshot(snap);
+    setIntruderSnapshots((prev) => [snap, ...prev].slice(0, 15));
+    setSecurityNote('Test selfie saved locally on this device.');
+  }, []);
+
+  const handleWrongPinAttempt = useCallback(
+    (attempts: number) => {
+      if (attempts >= 3) {
+        void captureAndStoreIntruder(`3 failed PIN attempts (${new Date().toLocaleTimeString()})`);
+      }
+    },
+    [captureAndStoreIntruder]
+  );
+
+  const handleDeleteSnapshot = useCallback(async (id: string) => {
+    await deleteIntruderSnapshot(id);
+    setIntruderSnapshots((prev) => prev.filter((s) => s.id !== id));
+  }, []);
+
+  const handleClearSnapshots = useCallback(async () => {
+    await clearIntruderSnapshots();
+    setIntruderSnapshots([]);
+  }, []);
+
+  const stopLiveTracking = useCallback(() => {
+    if (geoWatchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+      navigator.geolocation.clearWatch(geoWatchIdRef.current);
+      geoWatchIdRef.current = null;
+    }
+    setLiveTracking(false);
+  }, []);
+
+  const handleToggleLiveTracking = useCallback(() => {
+    setLiveGpsNote(null);
+    if (geoWatchIdRef.current !== null) {
+      stopLiveTracking();
+      setLiveGpsNote('Live watch paused. Last location remains saved locally.');
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setLiveGpsNote('Location is not supported in this browser.');
+      return;
+    }
+    setLivePointsCount(0);
+    setLiveTracking(true);
+    geoWatchIdRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        const snap: GpsSnapshot = {
+          latitude: Number(pos.coords.latitude.toFixed(6)),
+          longitude: Number(pos.coords.longitude.toFixed(6)),
+          accuracyMeters: Math.round(pos.coords.accuracy || 0),
+          capturedAt: Date.now(),
+        };
+        setGpsSnapshot(snap);
+        saveGpsSnapshot(snap);
+        setLivePointsCount((n) => n + 1);
+      },
+      (err) => {
+        stopLiveTracking();
+        setLiveGpsNote(
+          err.code === err.PERMISSION_DENIED
+            ? 'Location permission denied.'
+            : 'Could not read GPS signal right now.'
+        );
+      },
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
+    );
+  }, [stopLiveTracking]);
+
+  const handleStopAudioRecording = useCallback(() => {
+    stopAudioClipRef.current?.();
+    stopAudioClipRef.current = null;
+    if (audioTimerRef.current !== null) {
+      window.clearInterval(audioTimerRef.current);
+      audioTimerRef.current = null;
+    }
+  }, []);
+
+  const handleStartAudioRecording = useCallback(async () => {
+    if (recordingAudio) return;
+    setAudioNote(null);
+    if (isArmed) {
+      disarm();
+    }
+    if (nativeStatus?.serviceRunning) {
+      await stopNativeBackgroundGuard();
+      await refreshNativeStatus();
+    }
+    const { promise, stopEarly } = recordLocalAudioClip(
+      15000,
+      'Emergency audio clip'
+    );
+    stopAudioClipRef.current = stopEarly;
+    setRecordingAudio(true);
+    setRecordingSeconds(0);
+    if (audioTimerRef.current !== null) window.clearInterval(audioTimerRef.current);
+    audioTimerRef.current = window.setInterval(() => {
+      setRecordingSeconds((s) => Math.min(15, s + 1));
+    }, 1000);
+
+    void promise.then(async (clip) => {
+      if (audioTimerRef.current !== null) {
+        window.clearInterval(audioTimerRef.current);
+        audioTimerRef.current = null;
+      }
+      stopAudioClipRef.current = null;
+      setRecordingAudio(false);
+      setRecordingSeconds(0);
+      if (!clip) {
+        setAudioNote('Microphone permission denied or audio recording unavailable.');
+        return;
+      }
+      await saveEvidenceClip(clip);
+      setEvidenceClips((prev) => [clip, ...prev].slice(0, 10));
+      setAudioNote(`Saved ${clip.durationSec}s clip locally on this device.`);
+    });
+  }, [recordingAudio, isArmed, disarm, nativeStatus?.serviceRunning, refreshNativeStatus]);
+
+  const handleDeleteEvidenceClip = useCallback(async (id: string) => {
+    await deleteEvidenceClip(id);
+    setEvidenceClips((prev) => prev.filter((c) => c.id !== id));
+  }, []);
+
+  const handleClearEvidenceClips = useCallback(async () => {
+    await clearEvidenceClips();
+    setEvidenceClips([]);
+  }, []);
+
   const handleWipeAllData = useCallback(async () => {
     stopAlert();
     disarm();
+    stopLiveTracking();
+    handleStopAudioRecording();
+    if (motionTimerRef.current !== null) {
+      window.clearInterval(motionTimerRef.current);
+      motionTimerRef.current = null;
+    }
+    if (collisionTimerRef.current !== null) {
+      window.clearInterval(collisionTimerRef.current);
+      collisionTimerRef.current = null;
+    }
+    setMotionCountdown(0);
+    setCollisionCountdown(0);
+    setLivePointsCount(0);
+    setLiveGpsNote(null);
+    setAudioNote(null);
+    setSecurityNote(null);
+    await stopNativeBackgroundGuard();
     await wipeAllLocalData();
+    clearDeviceIdentity();
+    clearDuressPinVerifier();
     setSettings(DEFAULT_SETTINGS);
+    setDeviceIdentity(DEFAULT_DEVICE_IDENTITY);
     setHistory([]);
     setRecoveryCard(DEFAULT_RECOVERY_CARD);
     setGpsSnapshot(null);
     setChecklist(DEFAULT_FIND_CHECKLIST);
     setPinVerifier(null);
+    setDuressPinVerifier(null);
     setVaultUnlocked(false);
-  }, [disarm, stopAlert]);
+    setIntruderSnapshots([]);
+    setEvidenceClips([]);
+    setFakePowerOffActive(false);
+    setFakeAirplaneActive(false);
+    void refreshNativeStatus();
+  }, [disarm, stopAlert, stopLiveTracking, handleStopAudioRecording, refreshNativeStatus]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -549,9 +1260,18 @@ export default function App() {
       clapDetectorRef.current?.stop();
       voiceDetectorRef.current?.stop();
       alertEngine.stopAlert();
+      stopAudioClipRef.current?.();
+      if (geoWatchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.clearWatch(geoWatchIdRef.current);
+      }
+      if (audioTimerRef.current !== null) window.clearInterval(audioTimerRef.current);
       if (autoStopTimerRef.current !== null) window.clearTimeout(autoStopTimerRef.current);
       if (unmuteTimerRef.current !== null) window.clearTimeout(unmuteTimerRef.current);
       if (clapResetTimerRef.current !== null) window.clearTimeout(clapResetTimerRef.current);
+      if (nativeSyncTimerRef.current !== null) window.clearTimeout(nativeSyncTimerRef.current);
+      if (screenStrobeTimerRef.current !== null) window.clearInterval(screenStrobeTimerRef.current);
+      if (motionTimerRef.current !== null) window.clearInterval(motionTimerRef.current);
+      if (collisionTimerRef.current !== null) window.clearInterval(collisionTimerRef.current);
       void wakeLockRef.current?.release().catch(() => {});
     };
   }, []);
@@ -622,7 +1342,13 @@ export default function App() {
         {/* Secondary workspace toolbar */}
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B7280] dark:text-[#9CA3AF]">
-            <span>{isArmed ? 'Microphone armed' : 'Microphone idle'}</span>
+            <span>
+              {nativeStatus?.serviceRunning
+                ? 'Screen-off guard active'
+                : isArmed
+                  ? 'Microphone armed'
+                  : 'Microphone idle'}
+            </span>
             <span aria-hidden="true">·</span>
             <span>{privacySummary}</span>
           </div>
@@ -665,8 +1391,15 @@ export default function App() {
             metrics={metrics}
             clapTickCount={clapTickCount}
             wakeLockActive={wakeLockActive}
+            nativeStatus={nativeStatus}
+            nativeBusy={nativeBusy}
+            nativeFeedback={nativeFeedback}
             onToggleArm={handleToggleArm}
             onTestAlert={handleTestAlert}
+            onToggleNativeGuard={handleToggleNativeGuard}
+            onRequestBatteryExemption={handleRequestBatteryExemption}
+            onTestNativeRingtone={handleTestNativeRingtone}
+            onStopNativeAlert={handleStopNativeAlert}
             onUpdateSettings={handleUpdateSettings}
             onRequestVoiceEnable={handleRequestVoiceEnable}
             onToggleBuiltInPhrase={handleToggleBuiltInPhrase}
@@ -699,20 +1432,54 @@ export default function App() {
         {activeTab === 'find' && (
           <FindPrivacyView
             settings={settings}
+            deviceIdentity={deviceIdentity}
             recoveryCard={recoveryCard}
             gpsSnapshot={gpsSnapshot}
             checklist={checklist}
             pinVerifier={pinVerifier}
+            duressPinVerifier={duressPinVerifier}
             vaultUnlocked={vaultUnlocked}
+            motionSupported={motionSupported}
+            motionCountdown={motionCountdown}
+            chargerSupported={chargerSupported}
+            isCharging={isCharging}
+            batteryPct={batteryPct}
+            intruderSnapshots={intruderSnapshots}
+            evidenceClips={evidenceClips}
+            liveTracking={liveTracking}
+            livePointsCount={livePointsCount}
+            liveGpsNote={liveGpsNote}
+            recordingAudio={recordingAudio}
+            recordingSeconds={recordingSeconds}
+            audioNote={audioNote}
+            securityNote={securityNote}
             onUnlockVault={() => setVaultUnlocked(true)}
             onLockVault={() => setVaultUnlocked(false)}
             onUpdateSettings={handleUpdateSettings}
+            onUpdateDeviceIdentity={setDeviceIdentity}
+            onToggleMotionAlarm={(val) => void handleToggleMotionAlarm(val)}
+            onToggleCollisionAlarm={(val) => void handleToggleCollisionAlarm(val)}
+            onToggleLiveTracking={handleToggleLiveTracking}
+            onStartAudioRecording={() => void handleStartAudioRecording()}
+            onStopAudioRecording={handleStopAudioRecording}
+            onDeleteEvidenceClip={(id) => void handleDeleteEvidenceClip(id)}
+            onClearEvidenceClips={() => void handleClearEvidenceClips()}
+            onTriggerSos={handleTriggerSos}
+            onTriggerTestBeacon={handleTestAlert}
+            onTestSelfie={() => void handleTestSelfie()}
+            onEnterFakePowerOff={() => setFakePowerOffActive(true)}
+            onEnterFakeAirplane={() => setFakeAirplaneActive(true)}
+            onDuressTriggered={handleDuressTriggered}
+            onDeleteSnapshot={(id) => void handleDeleteSnapshot(id)}
+            onClearSnapshots={() => void handleClearSnapshots()}
             onUpdateRecoveryCard={setRecoveryCard}
             onSaveGpsSnapshot={handleSaveGpsSnapshot}
             onClearGpsSnapshot={handleClearGpsSnapshot}
             onUpdateChecklist={setChecklist}
             onSetPinVerifier={handleSetPinVerifier}
             onRemovePinVerifier={handleRemovePinVerifier}
+            onSetDuressPinVerifier={handleSetDuressPinVerifier}
+            onRemoveDuressPinVerifier={handleRemoveDuressPinVerifier}
             onApplyGeminiPreset={handleApplyGeminiPreset}
             onWipeAllData={handleWipeAllData}
           />
@@ -765,6 +1532,37 @@ export default function App() {
         />
       )}
 
+      {/* Decoy Power-Off Screen */}
+      {fakePowerOffActive && (
+        <FakePowerOffOverlay
+          pinVerifier={pinVerifier}
+          duressPinVerifier={duressPinVerifier}
+          onExit={() => setFakePowerOffActive(false)}
+          onDuressTriggered={handleDuressTriggered}
+          onWrongPin={handleWrongPinAttempt}
+        />
+      )}
+
+      {/* Decoy Airplane Mode Screen */}
+      {fakeAirplaneActive && (
+        <FakeAirplaneOverlay
+          pinVerifier={pinVerifier}
+          duressPinVerifier={duressPinVerifier}
+          onExit={() => setFakeAirplaneActive(false)}
+          onDuressTriggered={handleDuressTriggered}
+          onWrongPin={handleWrongPinAttempt}
+        />
+      )}
+
+      {/* Car Collision Detection 15s Safety Countdown */}
+      {collisionCountdown > 0 && (
+        <CollisionCountdownOverlay
+          secondsLeft={collisionCountdown}
+          onCancel={cancelCollisionCountdown}
+          onTriggerNow={escalateCollisionSos}
+        />
+      )}
+
       {/* Full-screen Alert Overlay */}
       {activeAlert && (
         <AlertOverlay
@@ -772,11 +1570,23 @@ export default function App() {
           flashOn={flashOn}
           screenFlashEnabled={settings.screenFlashEnabled}
           torchStatus={torchStatus}
-          vibrationEnabled={settings.vibrationEnabled}
-          autoStopSeconds={settings.autoStopSeconds}
+          vibrationEnabled={
+            activeAlert.source === 'sos' || activeAlert.source === 'collision'
+              ? true
+              : settings.vibrationEnabled
+          }
+          autoStopSeconds={
+            activeAlert.source === 'sos' || activeAlert.source === 'collision'
+              ? 0
+              : settings.autoStopSeconds
+          }
           recoveryCard={recoveryCard}
           pinVerifier={pinVerifier}
+          duressPinVerifier={duressPinVerifier}
           requirePinToStop={settings.requirePinToStopAlert}
+          emergencyContact={settings.trustedContacts[0]?.phone || settings.emergencyContact}
+          onDuressTriggered={handleDuressTriggered}
+          onWrongPin={handleWrongPinAttempt}
           onStop={stopAlert}
         />
       )}

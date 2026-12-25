@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BellRing, Hand, Mic, Trash2 } from 'lucide-react';
+import { BellRing, Hand, Mic, ShieldAlert, Trash2 } from 'lucide-react';
 import { HistoryEntry, TriggerSource } from '../types';
 
 interface HistoryViewProps {
@@ -7,12 +7,18 @@ interface HistoryViewProps {
   onClearHistory: () => void;
 }
 
-type FilterOption = 'all' | TriggerSource;
+type FilterOption = 'all' | 'security' | TriggerSource;
 
 export const HistoryView: React.FC<HistoryViewProps> = ({ history, onClearHistory }) => {
   const [filter, setFilter] = useState<FilterOption>('all');
 
-  const filtered = filter === 'all' ? history : history.filter((h) => h.source === filter);
+  const securitySources: TriggerSource[] = ['motion', 'collision', 'charger', 'sos', 'intruder', 'duress'];
+  const filtered =
+    filter === 'all'
+      ? history
+      : filter === 'security'
+        ? history.filter((h) => securitySources.includes(h.source))
+        : history.filter((h) => h.source === filter);
 
   const formatTimestamp = (ts: number) => {
     const d = new Date(ts);
@@ -55,6 +61,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ history, onClearHistor
             { id: 'all', label: 'All' },
             { id: 'clap', label: 'Clap' },
             { id: 'voice', label: 'Voice' },
+            { id: 'security', label: 'Security' },
             { id: 'test', label: 'Tests' },
           ] as { id: FilterOption; label: string }[]).map((opt) => (
             <button
@@ -95,6 +102,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ history, onClearHistor
                       <Hand className="h-4 w-4" aria-hidden="true" />
                     ) : entry.source === 'voice' ? (
                       <Mic className="h-4 w-4" aria-hidden="true" />
+                    ) : securitySources.includes(entry.source) ? (
+                      <ShieldAlert className="h-4 w-4 text-[#E54823]" aria-hidden="true" />
                     ) : (
                       <BellRing className="h-4 w-4" aria-hidden="true" />
                     )}
@@ -131,27 +140,27 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ history, onClearHistor
         </h3>
         <div className="mt-4 divide-y divide-[#ECEEF2] text-sm text-[#4B5362] dark:divide-[#242934] dark:text-[#CBD5E1]">
           <div className="py-3.5 first:pt-0">
-            <p className="font-medium text-[#111318] dark:text-white">Keep PingBack open</p>
+            <p className="font-medium text-[#111318] dark:text-white">Screen-off listening</p>
             <p className="mt-1 text-xs leading-relaxed text-[#6B7280] dark:text-[#9CA3AF]">
-              Mobile browsers pause microphone access when locked or switched away. Keep PingBack open while charging or around the house with Keep Screen Awake turned on.
+              Inside the PingBack Android APK, turn on Screen-Off Guard and Unrestricted Battery so offline clap, motion, and charger alarms keep running when your screen is locked.
             </p>
           </div>
           <div className="py-3.5">
-            <p className="font-medium text-[#111318] dark:text-white">Match your default ringtone</p>
+            <p className="font-medium text-[#111318] dark:text-white">Real phone ringtone &amp; vibration</p>
             <p className="mt-1 text-xs leading-relaxed text-[#6B7280] dark:text-[#9CA3AF]">
-              Browsers cannot read your system ringtone directly, so upload your phone's .mp3 or .wav tone in the Alert tab to save it locally.
+              The APK plays your phone&apos;s default ringtone and max-strength alarm vibration (even on Silent). In regular browsers, upload your own tone in the Alert tab.
             </p>
           </div>
           <div className="py-3.5">
             <p className="font-medium text-[#111318] dark:text-white">Rear LED flash support</p>
             <p className="mt-1 text-xs leading-relaxed text-[#6B7280] dark:text-[#9CA3AF]">
-              Chrome on Android supports the hardware camera LED flash when camera access is granted. Other devices automatically use the high-contrast screen strobe.
+              The rear camera LED torch works directly in the Android APK (including SOS Morse code) and in Android Chrome. Other browsers fall back to bright screen strobe.
             </p>
           </div>
           <div className="py-3.5 last:pb-0">
-            <p className="font-medium text-[#111318] dark:text-white">Keep media volume up</p>
+            <p className="font-medium text-[#111318] dark:text-white">Anti-theft &amp; privacy</p>
             <p className="mt-1 text-xs leading-relaxed text-[#6B7280] dark:text-[#9CA3AF]">
-              Web audio follows your phone's media volume slider, so keep media volume raised for the loudest ring.
+              Set a local PIN in the Security tab to block thieves from silencing alarms, lock your decoy screen, and keep intruder selfies saved strictly on this device.
             </p>
           </div>
         </div>

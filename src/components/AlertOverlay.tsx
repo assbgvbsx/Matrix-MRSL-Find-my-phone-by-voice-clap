@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { BellRing, Flashlight, Lock, Smartphone, Square, Volume2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { BellRing, Flashlight, Lock, PhoneCall, Smartphone, Square, Volume2 } from 'lucide-react';
 import { verifyPin } from '../lib/security';
 import { ActiveAlertInfo, PinVerifier, RecoveryCard } from '../types';
 import { PinPad } from './PinPad';
@@ -13,7 +13,11 @@ interface AlertOverlayProps {
   autoStopSeconds: number;
   recoveryCard: RecoveryCard;
   pinVerifier: PinVerifier | null;
+  duressPinVerifier?: PinVerifier | null;
   requirePinToStop: boolean;
+  emergencyContact?: string;
+  onDuressTriggered?: (context: string) => void;
+  onWrongPin?: (attempts: number) => void;
   onStop: () => void;
 }
 
@@ -26,12 +30,17 @@ export const AlertOverlay: React.FC<AlertOverlayProps> = ({
   autoStopSeconds,
   recoveryCard,
   pinVerifier,
+  duressPinVerifier = null,
   requirePinToStop,
+  emergencyContact,
+  onDuressTriggered,
+  onWrongPin,
   onStop,
 }) => {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [showPinPad, setShowPinPad] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
+  const wrongPinRef = useRef(0);
 
   useEffect(() => {
     const update = () => {
@@ -72,11 +81,21 @@ export const AlertOverlay: React.FC<AlertOverlayProps> = ({
     }
     const ok = await verifyPin(pin, pinVerifier);
     if (ok) {
+      wrongPinRef.current = 0;
       setPinError(null);
       onStop();
-    } else {
-      setPinError('Incorrect PIN. Alert stays active.');
+      return;
     }
+    if (duressPinVerifier && (await verifyPin(pin, duressPinVerifier))) {
+      wrongPinRef.current = 0;
+      setPinError(null);
+      onDuressTriggered?.('Duress PIN entered to stop active alarm');
+      onStop();
+      return;
+    }
+    wrongPinRef.current += 1;
+    setPinError('Incorrect PIN. Alert stays active.');
+    onWrongPin?.(wrongPinRef.current);
   };
 
   return (
@@ -96,7 +115,19 @@ export const AlertOverlay: React.FC<AlertOverlayProps> = ({
             ? 'Voice trigger'
             : alert.source === 'clap'
               ? 'Clap trigger'
-              : 'Manual test'}
+              : alert.source === 'motion'
+                ? 'Motion alarm'
+                : alert.source === 'collision'
+                  ? 'Collision SOS'
+                  : alert.source === 'charger'
+                    ? 'Charger alarm'
+                    : alert.source === 'sos'
+                      ? 'SOS Emergency'
+                      : alert.source === 'intruder'
+                        ? 'Intruder alert'
+                        : alert.source === 'duress'
+                          ? 'Duress alert'
+                          : 'Manual test'}
         </span>
         <span className={`font-mono tabular-nums ${strobeLight ? 'text-[#111318]' : 'text-white'}`}>
           {formatTime(elapsedSec)}
@@ -134,7 +165,11 @@ export const AlertOverlay: React.FC<AlertOverlayProps> = ({
             className="font-display mt-6 text-4xl font-bold tracking-tight sm:text-5xl"
             style={{ textWrap: 'balance' }}
           >
-            Your phone is here
+            {alert.source === 'sos' || alert.source === 'collision'
+              ? 'SOS Beacon Active'
+              : alert.source === 'motion' || alert.source === 'charger' || alert.source === 'intruder'
+                ? 'Security Alarm Active'
+                : 'Your phone is here'}
           </h1>
 
           <p
@@ -198,7 +233,18 @@ export const AlertOverlay: React.FC<AlertOverlayProps> = ({
         </div>
       )}
 
-      <div className="w-full max-w-sm pb-safe">
+      <div className="flex w-full max-w-sm flex-col gap-2.5 pb-safe">
+        {!showPinPad &&
+          (alert.source === 'sos' || alert.source === 'collision') &&
+          emergencyContact?.replace(/[^+\d]/g, '') && (
+            <a
+              href={`tel:${emergencyContact.replace(/[^+\d]/g, '')}`}
+              className="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-[#E54823] px-6 py-3 text-sm font-semibold text-white shadow-lg hover:bg-[#CC3D1C]"
+            >
+              <PhoneCall className="h-4 w-4" aria-hidden="true" />
+              <span>Call Emergency Contact</span>
+            </a>
+          )}
         {!showPinPad && (
           <button
             type="button"
@@ -215,7 +261,7 @@ export const AlertOverlay: React.FC<AlertOverlayProps> = ({
             ) : (
               <Square className="h-5 w-5 fill-current" aria-hidden="true" />
             )}
-            <span>{needsPin ? 'Enter PIN to Stop Alert' : 'I Found My Phone — Stop'}</span>
+            <span>{needsPin ? 'Enter PIN to Stop Alert' : 'Stop Alarm'}</span>
           </button>
         )}
       </div>

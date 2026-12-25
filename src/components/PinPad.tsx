@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Delete } from 'lucide-react';
 
 interface PinPadProps {
@@ -30,8 +30,7 @@ export const PinPad: React.FC<PinPadProps> = ({
   const [submitting, setSubmitting] = useState(false);
 
   const append = (digit: string) => {
-    if (pin.length >= maxLength) return;
-    setPin((prev) => prev + digit);
+    setPin((prev) => (prev.length >= maxLength ? prev : prev + digit));
   };
 
   const removeLast = () => {
@@ -49,9 +48,24 @@ export const PinPad: React.FC<PinPadProps> = ({
     }
   };
 
-  const dotFilledClass = inverted
-    ? 'bg-[#E54823] border-[#E54823]'
-    : 'bg-[#E54823] border-[#E54823]';
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (/^\d$/.test(e.key)) {
+        append(e.key);
+      } else if (e.key === 'Backspace') {
+        removeLast();
+      } else if (e.key === 'Enter' && pin.length >= minLength && !submitting) {
+        void handleConfirm();
+      } else if (e.key === 'Escape' && onCancel) {
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  const dotFilledClass = 'bg-[#E54823] border-[#E54823]';
   const dotEmptyClass = inverted
     ? 'border-white/35 bg-transparent'
     : 'border-[#C8CDD6] dark:border-[#3A4150] bg-transparent';

@@ -12,7 +12,7 @@ export type TonePresetId =
 
 export type VibrationPatternId = 'pulse' | 'sos' | 'heartbeat' | 'buzz';
 
-export type FlashCadenceId = 'strobe' | 'double' | 'steady';
+export type FlashCadenceId = 'strobe' | 'double' | 'steady' | 'sos';
 
 export type AutoStopDuration = 15 | 30 | 60 | 0; // 0 = manual stop
 
@@ -65,12 +65,40 @@ export interface PingBackSettings {
   screenFlashEnabled: boolean;
   flashCadence: FlashCadenceId;
 
+  // Anti-theft & personal security (Hammer Security–style, 100% on-device)
+  motionAlarmEnabled: boolean;
+  motionSensitivity: number; // 1 (hard shake) to 100 (gentle pickup)
+  collisionAlarmEnabled: boolean;
+  collisionSensitivity: number; // 1 (heavy impact) to 100 (moderate bump)
+  chargerAlarmEnabled: boolean;
+  intruderSelfieEnabled: boolean;
+  lowBatterySnapshotEnabled: boolean;
+  emergencyContact: string;
+  trustedContacts: TrustedContact[];
+  sosMessage: string;
+
   // Device ergonomics & privacy
   keepAwake: boolean;
   strictOfflineMode: boolean;
   requirePinToStopAlert: boolean;
   requirePinForSecurity: boolean;
   theme: 'light' | 'dark';
+}
+
+export interface TrustedContact {
+  id: string;
+  name: string;
+  phone: string;
+  relation?: string;
+}
+
+export interface DeviceIdentity {
+  deviceModel: string;
+  imei1: string;
+  imei2: string;
+  serialNumber: string;
+  carrierNote: string;
+  updatedAt: number;
 }
 
 export interface PinVerifier {
@@ -100,6 +128,8 @@ export interface FindChecklistState {
   findMyDeviceOn: boolean;
   offlineFindingOn: boolean;
   lockScreenInfoSet: boolean;
+  otpHiddenOnLock: boolean;
+  simPinEnabled: boolean;
 }
 
 export interface GeminiPresetSuggestion {
@@ -122,7 +152,32 @@ export interface GeminiRecoveryPlan {
   lockScreenMessage: string;
 }
 
-export type TriggerSource = 'clap' | 'voice' | 'test';
+export interface IntruderSnapshot {
+  id: string;
+  reason: string;
+  timestamp: number;
+  dataUrl: string;
+}
+
+export interface AudioEvidenceClip {
+  id: string;
+  reason: string;
+  timestamp: number;
+  durationSec: number;
+  mimeType: string;
+  blob: Blob;
+}
+
+export type TriggerSource =
+  | 'clap'
+  | 'voice'
+  | 'motion'
+  | 'collision'
+  | 'charger'
+  | 'sos'
+  | 'intruder'
+  | 'duress'
+  | 'test';
 
 export interface ActiveAlertInfo {
   id: string;
@@ -239,11 +294,22 @@ export const DEFAULT_RECOVERY_CARD: RecoveryCard = {
   showOnAlert: true,
 };
 
+export const DEFAULT_DEVICE_IDENTITY: DeviceIdentity = {
+  deviceModel: '',
+  imei1: '',
+  imei2: '',
+  serialNumber: '',
+  carrierNote: '',
+  updatedAt: 0,
+};
+
 export const DEFAULT_FIND_CHECKLIST: FindChecklistState = {
   locationEnabled: false,
   findMyDeviceOn: false,
   offlineFindingOn: false,
   lockScreenInfoSet: false,
+  otpHiddenOnLock: false,
+  simPinEnabled: false,
 };
 
 export const DEFAULT_SETTINGS: PingBackSettings = {
@@ -268,6 +334,17 @@ export const DEFAULT_SETTINGS: PingBackSettings = {
   cameraTorchEnabled: true,
   screenFlashEnabled: true,
   flashCadence: 'strobe',
+
+  motionAlarmEnabled: false,
+  motionSensitivity: 60,
+  collisionAlarmEnabled: false,
+  collisionSensitivity: 55,
+  chargerAlarmEnabled: false,
+  intruderSelfieEnabled: false,
+  lowBatterySnapshotEnabled: true,
+  emergencyContact: '',
+  trustedContacts: [],
+  sosMessage: 'Emergency! Please call me or check my last location.',
 
   keepAwake: true,
   strictOfflineMode: false,

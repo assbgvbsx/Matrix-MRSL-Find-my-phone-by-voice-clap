@@ -79,14 +79,16 @@ export const AlertView: React.FC<AlertViewProps> = ({
     alertEngine.previewTone(id, settings.volume);
   };
 
-  const handleTestVibration = () => {
-    const ok = alertEngine.testVibration(settings.vibrationPattern);
+  const handleTestVibration = async () => {
+    const mode = await alertEngine.testVibration(settings.vibrationPattern);
     setVibFeedback(
-      ok
-        ? 'Vibrating phone now.'
-        : 'Hardware vibration is not supported on this browser (works on Android phones).'
+      mode === 'native'
+        ? 'Vibrating using native Android alarm motor.'
+        : mode === 'browser'
+          ? 'Vibrating phone now.'
+          : 'Vibration is blocked in this browser. Install PingBack APK for native alarm vibration.'
     );
-    window.setTimeout(() => setVibFeedback(null), 3200);
+    window.setTimeout(() => setVibFeedback(null), 3600);
   };
 
   const handleTestFlash = async () => {
@@ -271,7 +273,7 @@ export const AlertView: React.FC<AlertViewProps> = ({
                 value={settings.volume}
                 onChange={(e) => onUpdateSettings({ volume: Number(e.target.value) })}
                 style={{
-                  background: `linear-gradient(to right, #E54823 ${settings.volume}%, ${settings.theme === 'dark' ? '#2A303C' : '#DCE0E6'} ${settings.volume}%)`,
+                  background: `linear-gradient(to right, #E54823 ${((settings.volume - 10) / 90) * 100}%, ${settings.theme === 'dark' ? '#2A303C' : '#DCE0E6'} ${((settings.volume - 10) / 90) * 100}%)`,
                 }}
                 className="ping-slider mt-3 w-full cursor-pointer"
               />
@@ -330,7 +332,7 @@ export const AlertView: React.FC<AlertViewProps> = ({
                     disabled={!settings.vibrationEnabled}
                     onClick={() => {
                       onUpdateSettings({ vibrationPattern: preset.id });
-                      alertEngine.testVibration(preset.id);
+                      void alertEngine.testVibration(preset.id);
                     }}
                     className={`min-h-[56px] rounded-xl border p-3 text-left transition-colors disabled:opacity-45 ${
                       active
@@ -353,7 +355,7 @@ export const AlertView: React.FC<AlertViewProps> = ({
               </p>
               <button
                 type="button"
-                onClick={handleTestVibration}
+                onClick={() => void handleTestVibration()}
                 className="min-h-[38px] shrink-0 rounded-lg border border-[#D8DCE3] px-3 text-xs font-medium text-[#111318] hover:bg-[#F5F6F8] whitespace-nowrap dark:border-[#2C313B] dark:text-white dark:hover:bg-[#232833]"
               >
                 Test Buzz
@@ -413,11 +415,12 @@ export const AlertView: React.FC<AlertViewProps> = ({
 
             <div className="mt-3">
               <p className="text-xs font-medium text-[#5A6270] dark:text-[#9CA3AF]">Flash cadence</p>
-              <div className="mt-2 grid grid-cols-3 gap-1 rounded-xl bg-[#F2F4F7] p-1 dark:bg-[#0D0F13]">
+              <div className="mt-2 grid grid-cols-4 gap-1 rounded-xl bg-[#F2F4F7] p-1 dark:bg-[#0D0F13]">
                 {([
                   { id: 'strobe', label: 'Strobe' },
                   { id: 'double', label: 'Double' },
                   { id: 'steady', label: 'Steady' },
+                  { id: 'sos', label: 'SOS' },
                 ] as { id: FlashCadenceId; label: string }[]).map((opt) => (
                   <button
                     key={opt.id}

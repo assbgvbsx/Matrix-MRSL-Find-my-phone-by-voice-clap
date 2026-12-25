@@ -1,15 +1,18 @@
 import React from 'react';
 import {
+  BatteryCharging,
   BellRing,
   ChevronRight,
   Flashlight,
   Hand,
   Mic,
   MicOff,
+  ShieldCheck,
   Smartphone,
   Volume2,
 } from 'lucide-react';
 import { AcousticMetrics } from '../lib/clapDetector';
+import { NativeGuardStatus } from '../lib/nativeBridge';
 import {
   NavTab,
   PingBackSettings,
@@ -29,8 +32,15 @@ interface MonitorViewProps {
   metrics: AcousticMetrics | null;
   clapTickCount: number;
   wakeLockActive: boolean;
+  nativeStatus: NativeGuardStatus | null;
+  nativeBusy: boolean;
+  nativeFeedback: string | null;
   onToggleArm: () => void;
   onTestAlert: () => void;
+  onToggleNativeGuard: () => void;
+  onRequestBatteryExemption: () => void;
+  onTestNativeRingtone: () => void;
+  onStopNativeAlert: () => void;
   onUpdateSettings: (patch: Partial<PingBackSettings>) => void;
   onRequestVoiceEnable: (phraseIds?: string[]) => void;
   onToggleBuiltInPhrase: (phraseId: string, enabled: boolean) => void;
@@ -47,8 +57,15 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
   metrics,
   clapTickCount,
   wakeLockActive,
+  nativeStatus,
+  nativeBusy,
+  nativeFeedback,
   onToggleArm,
   onTestAlert,
+  onToggleNativeGuard,
+  onRequestBatteryExemption,
+  onTestNativeRingtone,
+  onStopNativeAlert,
   onUpdateSettings,
   onRequestVoiceEnable,
   onToggleBuiltInPhrase,
@@ -87,6 +104,33 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
         >
           {micError}
         </div>
+      )}
+
+      {(settings.motionAlarmEnabled ||
+        settings.collisionAlarmEnabled ||
+        settings.chargerAlarmEnabled ||
+        nativeStatus?.serviceRunning) && (
+        <button
+          type="button"
+          onClick={() => onNavigate('find')}
+          className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-2xl border border-[#E4E7EC] bg-white px-5 py-2.5 text-left text-xs text-[#374151] transition-colors hover:border-[#C8CDD6] dark:border-[#262B36] dark:bg-[#161920] dark:text-[#D1D5DB] dark:hover:border-[#3A4150]"
+        >
+          <span className="min-w-0 truncate">
+            <strong className="font-semibold text-[#111318] dark:text-white">Active guards:</strong>{' '}
+            {[
+              nativeStatus?.serviceRunning ? 'Screen-off clap' : null,
+              settings.motionAlarmEnabled ? 'Motion alarm' : null,
+              settings.collisionAlarmEnabled ? 'Collision SOS' : null,
+              settings.chargerAlarmEnabled ? 'Charger unplug' : null,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </span>
+          <span className="inline-flex shrink-0 items-center gap-0.5 font-medium text-[#E54823] whitespace-nowrap">
+            Manage
+            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </span>
+        </button>
       )}
 
       {/* Primary 2-column command surface */}
@@ -376,12 +420,115 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                 ? 'Double blink pattern'
                 : settings.flashCadence === 'strobe'
                   ? 'Fast strobe pattern'
-                  : 'Steady continuous beam'}
+                  : settings.flashCadence === 'sos'
+                    ? 'SOS Morse pattern'
+                    : 'Steady continuous beam'}
             </p>
           </div>
           <ChevronRight className="mt-1 h-4 w-4 shrink-0 text-[#9CA3AF] transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
         </button>
       </div>
+
+      {/* Screen-Off Background Guard (native Android APK service + honest OS guidance) */}
+      <section className="rounded-3xl border border-[#E4E7EC] bg-white p-6 dark:border-[#262B36] dark:bg-[#161920] sm:p-7">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 text-xs font-medium text-[#6B7280] dark:text-[#9CA3AF]">
+              <ShieldCheck className="h-4 w-4 text-[#E54823]" aria-hidden="true" />
+              <span>Screen-Off Background Guard</span>
+            </div>
+            <h2 className="mt-1.5 font-display text-lg font-semibold text-[#111318] dark:text-white">
+              {nativeStatus?.isNativeAndroid
+                ? nativeStatus.serviceRunning
+                  ? 'Listening even with screen off'
+                  : 'Keep offline clap detection active when locked'
+                : 'Runs natively inside the PingBack Android APK'}
+            </h2>
+            <p className="mt-1 max-w-2xl text-sm text-[#5A6270] dark:text-[#9CA3AF]">
+              {nativeStatus?.isNativeAndroid
+                ? 'Uses an on-device Android foreground service to detect claps while your phone sleeps, then rings your real default tone with vibration, rear LED torch, and a lock-screen alert. Zero audio leaves your phone.'
+                : 'Mobile browsers automatically pause the microphone the moment your screen turns off. Install PingBack-Android.apk from GitHub Releases to enable native screen-off offline clap detection, your real default ringtone, LED torch, and battery exemption.'}
+            </p>
+          </div>
+
+          {nativeStatus?.isNativeAndroid && (
+            <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+              {nativeStatus.alertActive && (
+                <button
+                  type="button"
+                  onClick={onStopNativeAlert}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[#F2C3B8] bg-[#FFF4F1] px-4 py-2 text-sm font-semibold text-[#9C2A10] transition-colors hover:bg-[#FFE6E0] whitespace-nowrap dark:border-[#6A2B1F] dark:bg-[#2A1410] dark:text-[#FCA997]"
+                >
+                  Stop Alert
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={nativeBusy}
+                onClick={onToggleNativeGuard}
+                className={`inline-flex min-h-[44px] items-center justify-center rounded-xl px-5 py-2.5 text-sm font-semibold transition-colors whitespace-nowrap disabled:opacity-60 ${
+                  nativeStatus.serviceRunning
+                    ? 'bg-[#E54823] text-white hover:bg-[#CC3D1C]'
+                    : 'bg-[#111318] text-white hover:bg-[#232833] dark:bg-white dark:text-[#111318] dark:hover:bg-[#E5E7EB]'
+                }`}
+              >
+                {nativeBusy
+                  ? 'Updating...'
+                  : nativeStatus.serviceRunning
+                    ? 'Turn Off Screen-Off Guard'
+                    : 'Turn On Screen-Off Guard'}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {nativeStatus?.isNativeAndroid && (
+          <div className="mt-5 flex flex-col gap-3 border-t border-[#ECEEF2] pt-5 sm:flex-row sm:items-center sm:justify-between dark:border-[#242934]">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-[#5A6270] dark:text-[#9CA3AF]">
+              <span className="inline-flex items-center gap-1.5">
+                <BatteryCharging className="h-4 w-4 text-[#E54823]" aria-hidden="true" />
+                {nativeStatus.batteryUnrestricted
+                  ? 'Battery: Unrestricted (ready for screen-off)'
+                  : 'Battery: Restricted — Realme, Xiaomi, and Samsung may pause listening'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {!nativeStatus.batteryUnrestricted && (
+                <button
+                  type="button"
+                  onClick={onRequestBatteryExemption}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[#D8DCE3] bg-[#F8F9FB] px-4 py-2 text-xs font-semibold text-[#111318] transition-colors hover:bg-[#ECEFF3] whitespace-nowrap dark:border-[#2C313B] dark:bg-[#1E222C] dark:text-[#F3F4F6] dark:hover:bg-[#262B37]"
+                >
+                  Allow Unrestricted Battery
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onTestNativeRingtone}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[#D8DCE3] bg-[#F8F9FB] px-4 py-2 text-xs font-semibold text-[#111318] transition-colors hover:bg-[#ECEFF3] whitespace-nowrap dark:border-[#2C313B] dark:bg-[#1E222C] dark:text-[#F3F4F6] dark:hover:bg-[#262B37]"
+              >
+                Test Default Phone Ringtone
+              </button>
+            </div>
+          </div>
+        )}
+
+        {nativeFeedback && (
+          <p className="mt-3 text-xs font-medium text-[#E54823]">{nativeFeedback}</p>
+        )}
+
+        <div className="mt-5 border-t border-[#ECEEF2] pt-4 text-xs leading-relaxed text-[#6B7280] dark:border-[#242934] dark:text-[#9CA3AF]">
+          <span className="font-semibold text-[#111318] dark:text-[#E5E7EB]">
+            About “OK Google” & Gemini with screen off:
+          </span>{' '}
+          Android reserves always-on screen-off hotword listening strictly for the built-in system assistant. To wake Google/Gemini while locked, turn on{' '}
+          <span className="font-medium text-[#111318] dark:text-[#E5E7EB]">
+            Google app → Settings → Gemini / Google Assistant → Hey Google & Voice Match
+          </span>
+          . PingBack keeps offline clap detection running while locked inside the APK, and listens for opt-in phrases (“OK Google”, “phone”, “mobile”) while open on screen.
+        </div>
+      </section>
     </div>
   );
 };

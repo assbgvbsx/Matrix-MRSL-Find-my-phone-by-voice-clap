@@ -64,6 +64,12 @@ export class ClapDetector {
     }
   }
 
+  public resumeIfSuspended(): void {
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      void this.audioCtx.resume().catch(() => {});
+    }
+  }
+
   public async start(): Promise<void> {
     if (this.stream) return;
     try {
@@ -99,6 +105,7 @@ export class ClapDetector {
       this.ambientFloor = 0.04;
 
       const loop = (now: number) => {
+        if (!this.analyser) return;
         this.processFrame(now);
         this.rafId = window.requestAnimationFrame(loop);
       };

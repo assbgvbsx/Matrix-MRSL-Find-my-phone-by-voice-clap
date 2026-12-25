@@ -86,6 +86,7 @@ export class VoiceDetector {
   private running = false;
   private muted = false;
   private restartTimer: number | null = null;
+  private retryBackoffMs = 350;
   private lastMatchAt = 0;
 
   private phrases: VoicePhrase[];
@@ -134,6 +135,7 @@ export class VoiceDetector {
       rec.lang = this.language || 'en-US';
 
       rec.onresult = (event: SpeechRecognitionEventLike) => {
+        this.retryBackoffMs = 350;
         if (this.muted) return;
         const startIdx = event.resultIndex ?? 0;
         let displayText = '';
@@ -177,15 +179,22 @@ export class VoiceDetector {
         if (code === 'no-speech' || code === 'aborted') {
           return; // Normal silence cycle; onend restarts automatically
         }
+        if (code === 'network') {
+          this.retryBackoffMs = Math.min(6000, this.retryBackoffMs * 2);
+          this.callbacks.onStatusChange?.('paused', 'Network unavailable for speech recognition. Clap detection remains active.');
+          return;
+        }
+        this.retryBackoffMs = Math.min(4000, Math.round(this.retryBackoffMs * 1.5));
         this.callbacks.onStatusChange?.('paused', 'Voice recognition paused briefly and will reconnect.');
       };
 
       rec.onend = () => {
         this.recognition = null;
         if (this.running) {
+          const delay = this.retryBackoffMs;
           this.restartTimer = window.setTimeout(() => {
             if (this.running) this.spawn();
-          }, 350);
+          }, delay);
         }
       };
 
@@ -193,9 +202,11 @@ export class VoiceDetector {
       rec.start();
       this.callbacks.onStatusChange?.('listening');
     } catch {
+      const delay = Math.min(4000, Math.max(900, this.retryBackoffMs));
+      this.retryBackoffMs = Math.min(4000, Math.round(delay * 1.5));
       this.restartTimer = window.setTimeout(() => {
         if (this.running) this.spawn();
-      }, 900);
+      }, delay);
     }
   }
 

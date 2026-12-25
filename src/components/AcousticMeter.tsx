@@ -33,11 +33,11 @@ export const AcousticMeter: React.FC<AcousticMeterProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let rafId = 0;
     const barCount = 36;
     const smoothed = new Float32Array(barCount);
+    let rafId = 0;
 
-    const draw = () => {
+    const drawFrame = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rect = canvas.getBoundingClientRect();
       const w = Math.max(200, Math.floor(rect.width));
@@ -62,7 +62,6 @@ export const AcousticMeter: React.FC<AcousticMeterProps> = ({
       const spikeBarColor = '#E54823';
       const thresholdColor = '#E54823';
 
-      // Baseline horizontal guides
       ctx.strokeStyle = gridColor;
       ctx.lineWidth = 1;
       for (const ratio of [0.25, 0.5, 0.75]) {
@@ -73,7 +72,6 @@ export const AcousticMeter: React.FC<AcousticMeterProps> = ({
         ctx.stroke();
       }
 
-      // Draw vertical frequency/energy bars
       const gap = 4;
       const barW = Math.max(2, (w - gap * (barCount - 1)) / barCount);
 
@@ -82,14 +80,12 @@ export const AcousticMeter: React.FC<AcousticMeterProps> = ({
         if (armed && m && m.spectrum.length > 0) {
           const binIdx = Math.min(m.spectrum.length - 1, Math.floor((i / barCount) * m.spectrum.length));
           const freqVal = m.spectrum[binIdx] / 255;
-          // Blend instantaneous peak lightly into center bars so claps visibly punch
           const centerWeight = 1 - Math.abs(i / (barCount - 1) - 0.5) * 1.1;
           target = Math.min(1, Math.max(0.05, freqVal * 0.85 + m.peak * 0.4 * Math.max(0, centerWeight)));
-        } else if (!armed) {
-          // Calm flat resting horizon
-          target = 0.06 + Math.sin(i * 0.45) * 0.015;
+          smoothed[i] = smoothed[i] + (target - smoothed[i]) * 0.38;
+        } else {
+          smoothed[i] = 0.06 + Math.sin(i * 0.45) * 0.015;
         }
-        smoothed[i] = smoothed[i] + (target - smoothed[i]) * (armed ? 0.38 : 0.14);
 
         const barH = Math.max(4, smoothed[i] * (h - 14));
         const x = i * (barW + gap);
@@ -109,7 +105,6 @@ export const AcousticMeter: React.FC<AcousticMeterProps> = ({
         ctx.fill();
       }
 
-      // Draw clap threshold dashed line
       const threshY = Math.round(h - threshold * (h - 14)) + 0.5;
       ctx.save();
       ctx.strokeStyle = armed ? thresholdColor : isDark ? 'rgba(229,72,35,0.45)' : 'rgba(229,72,35,0.5)';
@@ -121,7 +116,6 @@ export const AcousticMeter: React.FC<AcousticMeterProps> = ({
       ctx.stroke();
       ctx.restore();
 
-      // Label threshold cleanly inside canvas corner
       ctx.font = '500 10px "JetBrains Mono", monospace';
       ctx.fillStyle = thresholdColor;
       ctx.textAlign = 'right';
@@ -130,13 +124,30 @@ export const AcousticMeter: React.FC<AcousticMeterProps> = ({
         w - 2,
         Math.max(12, threshY - 6)
       );
-
-      rafId = window.requestAnimationFrame(draw);
     };
 
-    rafId = window.requestAnimationFrame(draw);
-    return () => window.cancelAnimationFrame(rafId);
-  }, []);
+    // Draw once immediately (saves battery when idle — no continuous rAF loop)
+    drawFrame();
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => drawFrame());
+      ro.observe(canvas);
+    }
+
+    if (isArmed) {
+      const loop = () => {
+        drawFrame();
+        rafId = window.requestAnimationFrame(loop);
+      };
+      rafId = window.requestAnimationFrame(loop);
+    }
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
+  }, [isArmed, sensitivity, darkMode]);
 
   return (
     <canvas

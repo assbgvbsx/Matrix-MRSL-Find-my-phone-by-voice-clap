@@ -9,13 +9,26 @@ const launcherBgPath = path.resolve(
   root,
   'android/app/src/main/res/values/ic_launcher_background.xml'
 );
+const javaSrcDir = path.resolve(root, 'scripts/android-src');
+const javaDestDir = path.resolve(root, 'android/app/src/main/java/com/pingback/finder');
 
 if (!fs.existsSync(manifestPath)) {
   console.error(`AndroidManifest.xml not found at ${manifestPath}`);
   process.exit(1);
 }
 
-// 1. Patch AndroidManifest.xml with universal Android 8–17 permissions & privacy attributes
+// 1. Copy native Android Java sources for screen-off foreground service & Capacitor plugin
+if (fs.existsSync(javaSrcDir)) {
+  fs.mkdirSync(javaDestDir, { recursive: true });
+  for (const file of fs.readdirSync(javaSrcDir)) {
+    if (file.endsWith('.java')) {
+      fs.copyFileSync(path.join(javaSrcDir, file), path.join(javaDestDir, file));
+      console.log(`Copied native Android source: ${file}`);
+    }
+  }
+}
+
+// 2. Patch AndroidManifest.xml with universal Android 8–17 & screen-off foreground permissions
 let xml = fs.readFileSync(manifestPath, 'utf8');
 
 const permissions = [
@@ -24,6 +37,11 @@ const permissions = [
   'android.permission.CAMERA',
   'android.permission.VIBRATE',
   'android.permission.WAKE_LOCK',
+  'android.permission.FOREGROUND_SERVICE',
+  'android.permission.FOREGROUND_SERVICE_MICROPHONE',
+  'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
+  'android.permission.USE_FULL_SCREEN_INTENT',
+  'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
   'android.permission.ACCESS_FINE_LOCATION',
   'android.permission.ACCESS_COARSE_LOCATION',
   'android.permission.POST_NOTIFICATIONS',
@@ -90,10 +108,61 @@ xml = xml.replace(/<application\b([^>]*)>/, (_match, rawAttrs) => {
   return `<application${updated}>`;
 });
 
-fs.writeFileSync(manifestPath, xml, 'utf8');
-console.log('Updated <application> privacy and Android 13–17 predictive-back attributes.');
+// Allow MainActivity to appear directly above the lock screen when an alert wakes the phone
+xml = xml.replace(/<activity\b([^>]*android:name="\.MainActivity"[^>]*)>/, (_match, rawAttrs) => {
+  let updated = rawAttrs;
+  for (const attr of [
+    { name: 'android:showWhenLocked', value: 'true' },
+    { name: 'android:turnScreenOn', value: 'true' },
+  ]) {
+    const attrRegex = new RegExp(`\\b${attr.name}="[^"]*"`);
+    if (attrRegex.test(updated)) {
+      updated = updated.replace(attrRegex, `${attr.name}="${attr.value}"`);
+    } else {
+      updated = `${updated}\n            ${attr.name}="${attr.value}"`;
+    }
+  }
+  return `<activity${updated}>`;
+});
 
-// 2. Enforce minSdkVersion = 26 (Android 8.0 Oreo) while keeping Capacitor 7 compile/target SDK
+// Register PingBackForegroundService & StopAlertReceiver inside <application>
+const componentsToInsert = [];
+if (!xml.includes('com.pingback.finder.PingBackForegroundService')) {
+  componentsToInsert.push(
+    `        <service\n` +
+      `            android:name="com.pingback.finder.PingBackForegroundService"\n` +
+      `            android:enabled="true"\n` +
+      `            android:exported="false"\n` +
+      `            android:foregroundServiceType="microphone|mediaPlayback" />`
+  );
+}
+if (!xml.includes('com.pingback.finder.StopAlertReceiver')) {
+  componentsToInsert.push(
+    `        <receiver\n` +
+      `            android:name="com.pingback.finder.StopAlertReceiver"\n` +
+      `            android:enabled="true"\n` +
+      `            android:exported="false" />`
+  );
+}
+
+if (componentsToInsert.length > 0) {
+  const closeAppIdx = xml.lastIndexOf('</application>');
+  if (closeAppIdx === -1) {
+    console.error('Could not locate </application> tag in AndroidManifest.xml');
+    process.exit(1);
+  }
+  xml =
+    xml.slice(0, closeAppIdx) +
+    componentsToInsert.join('\n\n') +
+    '\n    ' +
+    xml.slice(closeAppIdx);
+  console.log('Registered PingBackForegroundService and StopAlertReceiver in AndroidManifest.xml.');
+}
+
+fs.writeFileSync(manifestPath, xml, 'utf8');
+console.log('Updated AndroidManifest.xml cleanly.');
+
+// 3. Enforce minSdkVersion = 26 (Android 8.0 Oreo) while keeping Capacitor 7 compile/target SDK
 if (fs.existsSync(variablesPath)) {
   let vars = fs.readFileSync(variablesPath, 'utf8');
   if (/minSdkVersion\s*=\s*\d+/.test(vars)) {
@@ -105,7 +174,7 @@ if (fs.existsSync(variablesPath)) {
   console.log('Configured minSdkVersion = 26 (Android 8.0+ through Android 16/17).');
 }
 
-// 3. Ensure 16 KB page-size compatible packaging in android/app/build.gradle (Android 15/16/17 ready)
+// 4. Ensure 16 KB page-size compatible packaging in android/app/build.gradle (Android 15/16/17 ready)
 if (fs.existsSync(appGradlePath)) {
   let gradle = fs.readFileSync(appGradlePath, 'utf8');
   if (!gradle.includes('useLegacyPackaging')) {
@@ -118,7 +187,7 @@ if (fs.existsSync(appGradlePath)) {
   }
 }
 
-// 4. Match adaptive launcher icon background to PingBack obsidian #111318
+// 5. Match adaptive launcher icon background to PingBack obsidian #111318
 fs.mkdirSync(path.dirname(launcherBgPath), { recursive: true });
 fs.writeFileSync(
   launcherBgPath,

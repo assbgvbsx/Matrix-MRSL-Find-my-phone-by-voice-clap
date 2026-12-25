@@ -6,6 +6,11 @@ import {
   VibrationPatternId,
 } from '../types';
 import { loadCustomToneBlob } from './storage';
+import {
+  isNativeAndroidApp,
+  stopNativeVibration,
+  vibrateNativePattern,
+} from './nativeBridge';
 
 type MediaTrackWithTorch = MediaStreamTrack & {
   getCapabilities?: () => MediaTrackCapabilities & { torch?: boolean };
@@ -28,7 +33,7 @@ export function detectCapabilities(): AlertCapabilities {
     : undefined;
 
   return {
-    vibrationSupported: hasNav && typeof navigator.vibrate === 'function',
+    vibrationSupported: isNativeAndroidApp() || (hasNav && typeof navigator.vibrate === 'function'),
     cameraSupported: hasNav && Boolean(navigator.mediaDevices?.getUserMedia),
     wakeLockSupported: hasNav && 'wakeLock' in navigator,
     speechSupported: Boolean(SpeechCtor),
@@ -58,7 +63,9 @@ class AlertEngine {
   private torchStream: MediaStream | null = null;
   private torchTrack: MediaTrackWithTorch | null = null;
   private isPlayingPreview = false;
-  private previewStopTimer: number | null = null;
+  private previewToneTimer: number | null = null;
+  private testFlashTimer: number | null = null;
+  private alertSessionId = 0;
 
   private ensureAudioContext(): AudioContext {
     if (!this.audioCtx || this.audioCtx.state === 'closed') {
@@ -292,17 +299,17 @@ class AlertEngine {
       void this.startCustomAudio(volume, false).then((ok) => {
         if (!ok) this.playToneBurst('classic-ring', volume);
       });
-      this.previewStopTimer = window.setTimeout(() => this.stopPreview(), 4000);
+      this.previewToneTimer = window.setTimeout(() => this.stopPreview(), 4000);
     } else {
       this.playToneBurst(preset, volume);
-      this.previewStopTimer = window.setTimeout(() => this.stopPreview(), 1800);
+      this.previewToneTimer = window.setTimeout(() => this.stopPreview(), 1800);
     }
   }
 
   public stopPreview(): void {
-    if (this.previewStopTimer !== null) {
-      window.clearTimeout(this.previewStopTimer);
-      this.previewStopTimer = null;
+    if (this.previewToneTimer !== null) {
+      window.clearTimeout(this.previewToneTimer);
+      this.previewToneTimer = null;
     }
     if (this.isPlayingPreview) {
       this.stopCustomAudio();
@@ -310,16 +317,21 @@ class AlertEngine {
     }
   }
 
-  public testVibration(patternId: VibrationPatternId): boolean {
-    if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') {
-      return false;
+  public async testVibration(patternId: VibrationPatternId): Promise<'native' | 'browser' | 'unsupported'> {
+    if (isNativeAndroidApp()) {
+      const ok = await vibrateNativePattern(patternId, false);
+      if (ok) return 'native';
     }
-    const preset = VIBRATION_PRESETS.find((p) => p.id === patternId) ?? VIBRATION_PRESETS[0];
-    try {
-      return navigator.vibrate(preset.pattern);
-    } catch {
-      return false;
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      const preset = VIBRATION_PRESETS.find((p) => p.id === patternId) ?? VIBRATION_PRESETS[0];
+      try {
+        const started = navigator.vibrate(preset.pattern);
+        if (started) return 'browser';
+      } catch {
+        // Ignore and return unsupported
+      }
     }
+    return 'unsupported';
   }
 
   private async acquireTorch(): Promise<'active' | 'unsupported' | 'denied'> {
@@ -379,13 +391,18 @@ class AlertEngine {
   }
 
   public async testFlash(cadence: FlashCadenceId, durationMs = 2400, onTick?: (isOn: boolean) => void): Promise<'active' | 'unsupported' | 'denied'> {
+    if (this.testFlashTimer !== null) {
+      window.clearTimeout(this.testFlashTimer);
+      this.testFlashTimer = null;
+    }
     this.stopFlashLoop();
     const torchStatus = await this.acquireTorch();
     this.startFlashLoop(cadence, torchStatus === 'active', onTick);
-    this.previewStopTimer = window.setTimeout(() => {
+    this.testFlashTimer = window.setTimeout(() => {
       this.stopFlashLoop();
       this.releaseTorch();
       onTick?.(false);
+      this.testFlashTimer = null;
     }, durationMs);
     return torchStatus;
   }
@@ -408,6 +425,23 @@ class AlertEngine {
         phase = !phase;
         apply(phase);
       }, 210);
+      return;
+    }
+
+    if (cadence === 'sos') {
+      const durations = [
+        180, 140, 180, 140, 180, 320,
+        500, 160, 500, 160, 500, 320,
+        180, 140, 180, 140, 180, 780,
+      ];
+      let idx = 0;
+      const step = () => {
+        apply(idx % 2 === 0);
+        const delay = durations[idx];
+        idx = (idx + 1) % durations.length;
+        this.flashSubTimeout = window.setTimeout(step, delay);
+      };
+      step();
       return;
     }
 
@@ -441,12 +475,16 @@ class AlertEngine {
 
   public async startAlert(options: AlertStartOptions): Promise<void> {
     this.stopAlert();
+    const session = ++this.alertSessionId;
 
     // 1. Audio ringtone or notification tone
     if (options.tonePreset === 'custom') {
       const ok = await this.startCustomAudio(options.volume, options.alertMode === 'ringtone');
+      if (session !== this.alertSessionId) {
+        this.stopCustomAudio();
+        return;
+      }
       if (!ok) {
-        // Fallback to classic ring if custom file missing
         this.playToneBurst('classic-ring', options.volume);
         const cadence = options.alertMode === 'ringtone' ? 1900 : 2800;
         this.toneInterval = window.setInterval(() => {
@@ -476,26 +514,51 @@ class AlertEngine {
       }, burstPeriod);
     }
 
-    // 2. Vibration
-    if (options.vibrationEnabled && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      const preset = VIBRATION_PRESETS.find((p) => p.id === options.vibrationPattern) ?? VIBRATION_PRESETS[0];
-      navigator.vibrate(preset.pattern);
-      this.vibrationInterval = window.setInterval(() => {
-        navigator.vibrate(preset.pattern);
-      }, preset.cycleMs);
+    // 2. Vibration — prefer native Android USAGE_ALARM vibrator so it works on Realme/Samsung/Xiaomi
+    //    even when triggered asynchronously without a tap or in Silent mode.
+    if (options.vibrationEnabled) {
+      let nativeOk = false;
+      if (isNativeAndroidApp()) {
+        nativeOk = await vibrateNativePattern(options.vibrationPattern, true);
+      }
+      if (session !== this.alertSessionId) {
+        void stopNativeVibration();
+        return;
+      }
+      if (!nativeOk && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        const preset = VIBRATION_PRESETS.find((p) => p.id === options.vibrationPattern) ?? VIBRATION_PRESETS[0];
+        const safeBuzz = () => {
+          try {
+            navigator.vibrate(preset.pattern);
+          } catch {
+            // Ignore vibration API errors on older browsers
+          }
+        };
+        safeBuzz();
+        this.vibrationInterval = window.setInterval(safeBuzz, preset.cycleMs);
+      }
     }
 
     // 3. Hardware LED torch + screen strobe ticks
     let torchStatus: 'active' | 'unsupported' | 'denied' | 'off' = 'off';
     if (options.cameraTorchEnabled) {
       torchStatus = await this.acquireTorch();
+      if (session !== this.alertSessionId) {
+        this.releaseTorch();
+        return;
+      }
     }
     options.onTorchStatus?.(torchStatus);
     this.startFlashLoop(options.flashCadence, torchStatus === 'active', options.onFlashTick);
   }
 
   public stopAlert(): void {
+    this.alertSessionId += 1;
     this.stopPreview();
+    if (this.testFlashTimer !== null) {
+      window.clearTimeout(this.testFlashTimer);
+      this.testFlashTimer = null;
+    }
     if (this.toneInterval !== null) {
       window.clearInterval(this.toneInterval);
       this.toneInterval = null;
@@ -506,6 +569,7 @@ class AlertEngine {
       window.clearInterval(this.vibrationInterval);
       this.vibrationInterval = null;
     }
+    void stopNativeVibration();
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       try {
         navigator.vibrate(0);

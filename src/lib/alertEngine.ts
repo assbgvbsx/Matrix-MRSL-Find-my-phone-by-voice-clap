@@ -66,6 +66,7 @@ class AlertEngine {
   private previewToneTimer: number | null = null;
   private testFlashTimer: number | null = null;
   private alertSessionId = 0;
+  private previewSessionId = 0;
 
   private ensureAudioContext(): AudioContext {
     if (!this.audioCtx || this.audioCtx.state === 'closed') {
@@ -261,10 +262,14 @@ class AlertEngine {
     }
   }
 
-  private async startCustomAudio(volume: number, loop: boolean): Promise<boolean> {
+  private async startCustomAudio(
+    volume: number,
+    loop: boolean,
+    isStale?: () => boolean
+  ): Promise<boolean> {
     this.stopCustomAudio();
     const record = await loadCustomToneBlob();
-    if (!record) return false;
+    if (!record || isStale?.()) return false;
 
     const url = URL.createObjectURL(record.blob);
     this.customObjectUrl = url;
@@ -274,6 +279,10 @@ class AlertEngine {
     this.customAudioEl = audio;
     try {
       await audio.play();
+      if (isStale?.()) {
+        this.stopCustomAudio();
+        return false;
+      }
       return true;
     } catch {
       return false;
@@ -294,10 +303,11 @@ class AlertEngine {
 
   public previewTone(preset: TonePresetId, volume: number): void {
     this.stopPreview();
+    const session = ++this.previewSessionId;
     this.isPlayingPreview = true;
     if (preset === 'custom') {
-      void this.startCustomAudio(volume, false).then((ok) => {
-        if (!ok) this.playToneBurst('classic-ring', volume);
+      void this.startCustomAudio(volume, false, () => session !== this.previewSessionId).then((ok) => {
+        if (!ok && session === this.previewSessionId) this.playToneBurst('classic-ring', volume);
       });
       this.previewToneTimer = window.setTimeout(() => this.stopPreview(), 4000);
     } else {
@@ -307,6 +317,7 @@ class AlertEngine {
   }
 
   public stopPreview(): void {
+    this.previewSessionId += 1;
     if (this.previewToneTimer !== null) {
       window.clearTimeout(this.previewToneTimer);
       this.previewToneTimer = null;
@@ -479,7 +490,11 @@ class AlertEngine {
 
     // 1. Audio ringtone or notification tone
     if (options.tonePreset === 'custom') {
-      const ok = await this.startCustomAudio(options.volume, options.alertMode === 'ringtone');
+      const ok = await this.startCustomAudio(
+        options.volume,
+        options.alertMode === 'ringtone',
+        () => session !== this.alertSessionId
+      );
       if (session !== this.alertSessionId) {
         this.stopCustomAudio();
         return;

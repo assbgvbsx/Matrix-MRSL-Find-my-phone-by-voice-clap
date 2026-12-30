@@ -488,8 +488,12 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
               <span className="inline-flex items-center gap-1.5">
                 <BatteryCharging className="h-4 w-4 text-[#E54823]" aria-hidden="true" />
                 {nativeStatus.batteryUnrestricted
-                  ? 'Battery: Unrestricted (ready for screen-off)'
-                  : 'Battery: Restricted — Realme, Xiaomi, and Samsung may pause listening'}
+                  ? 'Battery: Unrestricted'
+                  : 'Battery: Restricted — may pause listening'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Device Admin: {nativeStatus.deviceAdminActive ? 'Active' : 'Off'}
               </span>
             </div>
 
@@ -503,6 +507,13 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                   Allow Unrestricted Battery
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => onNavigate('find')}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[#D8DCE3] bg-[#F8F9FB] px-4 py-2 text-xs font-semibold text-[#111318] transition-colors hover:bg-[#ECEFF3] whitespace-nowrap dark:border-[#2C313B] dark:bg-[#1E222C] dark:text-[#F3F4F6] dark:hover:bg-[#262B37]"
+              >
+                Permissions &amp; Admin
+              </button>
               <button
                 type="button"
                 onClick={onTestNativeRingtone}

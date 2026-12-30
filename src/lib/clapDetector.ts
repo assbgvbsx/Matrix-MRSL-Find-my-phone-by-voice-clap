@@ -44,6 +44,7 @@ export class ClapDetector {
   private lastClapAt = 0;
   private lastMetricsEmit = 0;
   private muted = false;
+  private startToken = 0;
 
   private config: ClapDetectorConfig;
   private callbacks: ClapDetectorCallbacks;
@@ -72,6 +73,7 @@ export class ClapDetector {
 
   public async start(): Promise<void> {
     if (this.stream) return;
+    const token = ++this.startToken;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -81,6 +83,10 @@ export class ClapDetector {
         },
         video: false,
       });
+      if (token !== this.startToken) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       this.stream = stream;
 
       const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -88,6 +94,10 @@ export class ClapDetector {
       this.audioCtx = ctx;
       if (ctx.state === 'suspended') {
         await ctx.resume();
+      }
+      if (token !== this.startToken) {
+        this.stop();
+        return;
       }
 
       const analyser = ctx.createAnalyser();
@@ -196,6 +206,7 @@ export class ClapDetector {
   }
 
   public stop(): void {
+    this.startToken += 1;
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;

@@ -751,7 +751,7 @@ export default function App() {
 
     // Prevent microphone conflict on Android when native screen-off guard owns the mic
     if (nativeStatus?.serviceRunning) {
-      await stopNativeBackgroundGuard();
+      await stopNativeBackgroundGuard({ micOnly: true });
       await refreshNativeStatus();
     }
 
@@ -841,8 +841,8 @@ export default function App() {
     setNativeBusy(true);
     try {
       if (nativeStatus?.serviceRunning) {
-        await stopNativeBackgroundGuard();
-        setNativeFeedback('Screen-off guard turned off.');
+        await stopNativeBackgroundGuard({ micOnly: true });
+        setNativeFeedback('Screen-off clap guard turned off. Anti-theft alarms remain active if enabled.');
       } else {
         // Release WebView microphone first so Android AudioRecord can capture cleanly
         if (isArmed) {
@@ -1172,7 +1172,7 @@ export default function App() {
       disarm();
     }
     if (nativeStatus?.serviceRunning) {
-      await stopNativeBackgroundGuard();
+      await stopNativeBackgroundGuard({ micOnly: true });
       await refreshNativeStatus();
     }
     const { promise, stopEarly } = recordLocalAudioClip(
@@ -1453,6 +1453,9 @@ export default function App() {
             recordingSeconds={recordingSeconds}
             audioNote={audioNote}
             securityNote={securityNote}
+            nativeStatus={nativeStatus}
+            onRefreshNativeStatus={refreshNativeStatus}
+            onRequestBatteryExemption={handleRequestBatteryExemption}
             onUnlockVault={() => setVaultUnlocked(true)}
             onLockVault={() => setVaultUnlocked(false)}
             onUpdateSettings={handleUpdateSettings}

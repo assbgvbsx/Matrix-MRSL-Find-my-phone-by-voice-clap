@@ -222,6 +222,8 @@ export class VoiceDetector {
     this.clearRestartTimer();
     if (this.recognition) {
       try {
+        this.recognition.onresult = null;
+        this.recognition.onerror = null;
         this.recognition.onend = null;
         this.recognition.abort();
       } catch {

@@ -139,6 +139,17 @@ async function startServer() {
 
   // Strict 16kb JSON cap enforces text-only payloads and rejects audio/binary blobs
   app.use('/api', express.json({ limit: '16kb' }));
+  app.use('/api', (err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'Invalid JSON request body.' });
+      return;
+    }
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.too.large') {
+      res.status(413).json({ error: 'Request payload is too large. Send plain text only.' });
+      return;
+    }
+    next(err);
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({

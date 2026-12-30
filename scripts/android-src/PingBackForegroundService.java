@@ -10,6 +10,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.hardware.Sensor;
@@ -51,6 +52,7 @@ import java.util.List;
 public class PingBackForegroundService extends Service implements SensorEventListener {
     public static final String ACTION_START = "com.pingback.finder.START_GUARD";
     public static final String ACTION_STOP_SERVICE = "com.pingback.finder.STOP_GUARD";
+    public static final String ACTION_STOP_MIC = "com.pingback.finder.STOP_MIC";
     public static final String ACTION_TRIGGER_TEST = "com.pingback.finder.TRIGGER_TEST";
     public static final String ACTION_TRIGGER_SOS = "com.pingback.finder.TRIGGER_SOS";
     public static final String ACTION_STOP_ALERT = "com.pingback.finder.STOP_ALERT";
@@ -72,10 +74,15 @@ public class PingBackForegroundService extends Service implements SensorEventLis
     public static final String EXTRA_COLLISION_ALARM = "collisionAlarmEnabled";
     public static final String EXTRA_COLLISION_SENSITIVITY = "collisionSensitivity";
 
+    public static final String PREFS_NAME = "pingback_guard_prefs";
+    private static final String KEY_BOOT_AUTO_START = "bootAutoStartEnabled";
+    private static final String KEY_GUARD_WAS_RUNNING = "guardWasRunning";
+
     private static final String CHANNEL_GUARD = "pingback_guard_channel";
     private static final String CHANNEL_ALERT = "pingback_alert_channel";
     private static final int NOTIF_GUARD_ID = 4101;
     private static final int NOTIF_ALERT_ID = 4102;
+    private static final int NOTIF_REARM_ID = 4103;
 
     public static volatile boolean isRunning = false;
     public static volatile boolean isAlertActive = false;
@@ -109,13 +116,13 @@ public class PingBackForegroundService extends Service implements SensorEventLis
     private float lastGravZ = 0f;
     private boolean hasAccelBaseline = false;
 
+    private final Object audioLock = new Object();
     private Thread audioThread;
     private AudioRecord audioRecord;
     private PowerManager.WakeLock cpuWakeLock;
     private PowerManager.WakeLock screenWakeLock;
 
     private MediaPlayer mediaPlayer;
-    private Vibrator vibrator;
     private SensorManager sensorManager;
     private Sensor accelerometer;
     private CameraManager cameraManager;
@@ -133,7 +140,7 @@ public class PingBackForegroundService extends Service implements SensorEventLis
         public void onReceive(Context context, Intent intent) {
             if (intent == null) return;
             if (Intent.ACTION_POWER_DISCONNECTED.equals(intent.getAction()) && chargerAlarmEnabled && !isAlertActive) {
-                mainHandler.post(() -> triggerAlertInternal("Charger unplugged! Anti-theft alarm active."));
+                mainHandler.post(() -> triggerAlertInternal("Charger unplugged! Anti-theft alarm active.", false));
             }
         }
     };
@@ -226,16 +233,6 @@ public class PingBackForegroundService extends Service implements SensorEventLis
             accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         }
         findTorchCamera();
-        initVibrator();
-    }
-
-    private void initVibrator() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            VibratorManager vm = (VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
-            if (vm != null) vibrator = vm.getDefaultVibrator();
-        } else {
-            vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-        }
     }
 
     private void findTorchCamera() {
@@ -318,6 +315,20 @@ public class PingBackForegroundService extends Service implements SensorEventLis
             accelRegistered = false;
             hasAccelBaseline = false;
         }
+
+        refreshGuardNotificationIfActive();
+    }
+
+    private void refreshGuardNotificationIfActive() {
+        if (!isRunning && !listeningLoopActive && !chargerAlarmEnabled && !motionAlarmEnabled && !collisionAlarmEnabled) {
+            return;
+        }
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.notify(NOTIF_GUARD_ID, buildGuardNotification());
+            }
+        } catch (Exception ignored) {}
     }
 
     @Override
@@ -336,31 +347,9 @@ public class PingBackForegroundService extends Service implements SensorEventLis
             float crashThreshold = 46f - (collisionSensitivity / 100f) * 26f;
             if (mag > crashThreshold) {
                 collisionCooldownUntilMs = now + 10000L;
-                final boolean savedVib = vibrationEnabled;
-                final boolean savedFlash = flashEnabled;
-                final String savedVibPat = vibrationPattern;
-                final String savedFlashCad = flashCadence;
-                final int savedVol = volumePercent;
-                final int savedStop = autoStopSeconds;
-                final String savedMode = alertMode;
-                mainHandler.post(() -> {
-                    vibrationEnabled = true;
-                    flashEnabled = true;
-                    vibrationPattern = "sos";
-                    flashCadence = "sos";
-                    volumePercent = 100;
-                    autoStopSeconds = 0;
-                    alertMode = "ringtone";
-                    triggerAlertInternal("Car collision impact detected — SOS siren & beacon active.");
-                    // Restore user defaults for future non-SOS triggers
-                    vibrationEnabled = savedVib;
-                    flashEnabled = savedFlash;
-                    vibrationPattern = savedVibPat;
-                    flashCadence = savedFlashCad;
-                    volumePercent = savedVol;
-                    autoStopSeconds = savedStop;
-                    alertMode = savedMode;
-                });
+                mainHandler.post(() ->
+                    triggerAlertInternal("Car collision impact detected — SOS siren & beacon active.", true)
+                );
                 return;
             }
         }
@@ -388,7 +377,7 @@ public class PingBackForegroundService extends Service implements SensorEventLis
         // Higher sensitivity => lower delta threshold (1.2 m/s^2 at 100%, 4.8 m/s^2 at 1%)
         float threshold = 4.8f - (motionSensitivity / 100f) * 3.6f;
         if (delta > threshold) {
-            mainHandler.post(() -> triggerAlertInternal("Motion detected! Anti-theft alarm active."));
+            mainHandler.post(() -> triggerAlertInternal("Motion detected! Anti-theft alarm active.", false));
         }
     }
 
@@ -398,26 +387,55 @@ public class PingBackForegroundService extends Service implements SensorEventLis
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null) {
-            applyConfigFromIntent(intent);
             String action = intent.getAction();
+            boolean hasConfigExtras = ACTION_START.equals(action)
+                || ACTION_UPDATE_SECURITY.equals(action)
+                || ACTION_TRIGGER_TEST.equals(action)
+                || ACTION_TRIGGER_SOS.equals(action);
+            if (hasConfigExtras) {
+                applyConfigFromIntent(intent);
+            }
+            if (ACTION_START.equals(action) || ACTION_UPDATE_SECURITY.equals(action)) {
+                saveConfigToPrefs();
+            }
 
             if (ACTION_STOP_SERVICE.equals(action)) {
                 chargerAlarmEnabled = false;
                 motionAlarmEnabled = false;
                 collisionAlarmEnabled = false;
-                updateSecurityReceivers();
+                setGuardWasRunning(this, false);
+                saveConfigToPrefs();
                 stopAlertInternal();
                 stopClapLoop();
-                releaseCpuWakeLock();
                 isRunning = false;
+                updateSecurityReceivers();
+                releaseCpuWakeLock();
                 stopForegroundCompat();
                 stopSelf();
                 return START_NOT_STICKY;
             }
 
+            if (ACTION_STOP_MIC.equals(action)) {
+                setGuardWasRunning(this, false);
+                stopClapLoop();
+                isRunning = false;
+                if (!chargerAlarmEnabled && !motionAlarmEnabled && !collisionAlarmEnabled && !isAlertActive) {
+                    updateSecurityReceivers();
+                    releaseCpuWakeLock();
+                    stopForegroundCompat();
+                    stopSelf();
+                    return START_NOT_STICKY;
+                }
+                ensureForegroundStarted(false);
+                updateSecurityReceivers();
+                return START_STICKY;
+            }
+
             if (ACTION_STOP_ALERT.equals(action)) {
                 stopAlertInternal();
                 if (!listeningLoopActive && !chargerAlarmEnabled && !motionAlarmEnabled && !collisionAlarmEnabled) {
+                    isRunning = false;
+                    releaseCpuWakeLock();
                     stopForegroundCompat();
                     stopSelf();
                     return START_NOT_STICKY;
@@ -429,6 +447,7 @@ public class PingBackForegroundService extends Service implements SensorEventLis
                 updateSecurityReceivers();
                 if (!listeningLoopActive && !chargerAlarmEnabled && !motionAlarmEnabled && !collisionAlarmEnabled && !isAlertActive) {
                     isRunning = false;
+                    releaseCpuWakeLock();
                     stopForegroundCompat();
                     stopSelf();
                     return START_NOT_STICKY;
@@ -443,7 +462,7 @@ public class PingBackForegroundService extends Service implements SensorEventLis
                     stopSelf();
                     return START_NOT_STICKY;
                 }
-                triggerAlertInternal("Manual test alert");
+                triggerAlertInternal("Manual test alert", false);
                 return START_STICKY;
             }
 
@@ -453,16 +472,20 @@ public class PingBackForegroundService extends Service implements SensorEventLis
                     return START_NOT_STICKY;
                 }
                 stopAlertInternal();
-                String prevVib = vibrationPattern;
-                String prevCadence = flashCadence;
-                int prevVol = volumePercent;
-                vibrationPattern = "sos";
-                flashCadence = "sos";
-                volumePercent = 100;
-                triggerAlertInternal("SOS Emergency Beacon Active");
-                vibrationPattern = prevVib;
-                flashCadence = prevCadence;
-                volumePercent = prevVol;
+                triggerAlertInternal("SOS Emergency Beacon Active", true);
+                return START_STICKY;
+            }
+        } else {
+            // Sticky restart after OS reclaimed process — restore user's saved guard config
+            loadConfigFromPrefs();
+            if (!wasMicGuardRunning(this)) {
+                updateSecurityReceivers();
+                if (!chargerAlarmEnabled && !motionAlarmEnabled && !collisionAlarmEnabled) {
+                    stopSelf();
+                    return START_NOT_STICKY;
+                }
+                ensureForegroundStarted(false);
+                acquireCpuWakeLock();
                 return START_STICKY;
             }
         }
@@ -474,6 +497,7 @@ public class PingBackForegroundService extends Service implements SensorEventLis
             return START_NOT_STICKY;
         }
 
+        setGuardWasRunning(this, true);
         acquireCpuWakeLock();
         updateSecurityReceivers();
         isRunning = true;
@@ -659,10 +683,14 @@ public class PingBackForegroundService extends Service implements SensorEventLis
 
     private void stopClapLoop() {
         listeningLoopActive = false;
-        if (audioRecord != null) {
-            try { audioRecord.stop(); } catch (Exception ignored) {}
-            try { audioRecord.release(); } catch (Exception ignored) {}
+        AudioRecord toRelease;
+        synchronized (audioLock) {
+            toRelease = audioRecord;
             audioRecord = null;
+        }
+        if (toRelease != null) {
+            try { toRelease.stop(); } catch (Exception ignored) {}
+            try { toRelease.release(); } catch (Exception ignored) {}
         }
         if (audioThread != null) {
             audioThread.interrupt();
@@ -675,36 +703,69 @@ public class PingBackForegroundService extends Service implements SensorEventLis
         final int minBuf = AudioRecord.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
         );
-        if (minBuf <= 0) return;
+        if (minBuf <= 0) {
+            listeningLoopActive = false;
+            return;
+        }
 
         final int bufferSize = Math.max(minBuf, 1024);
         final short[] pcm = new short[512];
+        final AudioRecord recorder;
 
         try {
-            audioRecord = new AudioRecord(
+            recorder = new AudioRecord(
                 MediaRecorder.AudioSource.MIC,
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
                 bufferSize
             );
-            if (audioRecord.getState() != AudioRecord.STATE_INITIALIZED) {
+            if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
+                try { recorder.release(); } catch (Exception ignored) {}
                 listeningLoopActive = false;
                 return;
             }
-            audioRecord.startRecording();
+            synchronized (audioLock) {
+                if (!listeningLoopActive) {
+                    try { recorder.release(); } catch (Exception ignored) {}
+                    return;
+                }
+                audioRecord = recorder;
+            }
+            recorder.startRecording();
         } catch (Exception e) {
+            synchronized (audioLock) {
+                audioRecord = null;
+            }
             listeningLoopActive = false;
             return;
         }
 
         double ambientFloor = 0.04;
         long lastClapMs = 0L;
+        int consecutiveErrors = 0;
         List<Long> clapTimes = new ArrayList<>();
 
         while (listeningLoopActive && !Thread.currentThread().isInterrupted()) {
-            int read = audioRecord.read(pcm, 0, pcm.length);
-            if (read <= 0) continue;
+            int read;
+            try {
+                read = recorder.read(pcm, 0, pcm.length);
+            } catch (Exception e) {
+                break;
+            }
+            if (read < 0) {
+                consecutiveErrors += 1;
+                if (consecutiveErrors >= 5) {
+                    break;
+                }
+                try { Thread.sleep(50L); } catch (InterruptedException ie) { break; }
+                continue;
+            }
+            if (read == 0) {
+                try { Thread.sleep(25L); } catch (InterruptedException ie) { break; }
+                continue;
+            }
+            consecutiveErrors = 0;
 
             double sumSq = 0.0;
             double peak = 0.0;
@@ -742,36 +803,54 @@ public class PingBackForegroundService extends Service implements SensorEventLis
                         final int count = clapTimes.size();
                         clapTimes.clear();
                         mainHandler.post(() -> triggerAlertInternal(
-                            "Detected " + count + (count == 1 ? " clap" : " claps") + " (screen off)"
+                            "Detected " + count + (count == 1 ? " clap" : " claps") + " (screen off)",
+                            false
                         ));
                     }
                 }
             }
         }
 
-        try { audioRecord.stop(); } catch (Exception ignored) {}
-        try { audioRecord.release(); } catch (Exception ignored) {}
-        audioRecord = null;
+        boolean shouldRelease = false;
+        synchronized (audioLock) {
+            if (audioRecord == recorder) {
+                audioRecord = null;
+                shouldRelease = true;
+            }
+        }
+        if (shouldRelease) {
+            try { recorder.stop(); } catch (Exception ignored) {}
+            try { recorder.release(); } catch (Exception ignored) {}
+        }
+        listeningLoopActive = false;
     }
 
-    private void triggerAlertInternal(String reason) {
+    private void triggerAlertInternal(String reason, boolean forceSos) {
         if (isAlertActive) return;
         isAlertActive = true;
         alertMuted = true;
 
+        final boolean useVib = forceSos || vibrationEnabled;
+        final String useVibPattern = forceSos ? "sos" : vibrationPattern;
+        final boolean useFlash = forceSos || flashEnabled;
+        final String useFlashCadence = forceSos ? "sos" : flashCadence;
+        final String useAlertMode = forceSos ? "ringtone" : alertMode;
+        final int useVolume = forceSos ? 100 : volumePercent;
+        final int useAutoStop = forceSos ? 0 : autoStopSeconds;
+
         wakeScreenBriefly();
         postAlertNotification(reason);
-        startNativeRingtone();
-        if (vibrationEnabled) vibrateWithAlarmAttributes(this, vibrationPattern, true);
-        if (flashEnabled) startNativeTorch();
+        startNativeRingtone(useAlertMode, useVolume);
+        if (useVib) vibrateWithAlarmAttributes(this, useVibPattern, true);
+        if (useFlash) startNativeTorch(useFlashCadence);
 
         if (autoStopRunnable != null) {
             mainHandler.removeCallbacks(autoStopRunnable);
             autoStopRunnable = null;
         }
-        if (autoStopSeconds > 0) {
+        if (useAutoStop > 0) {
             autoStopRunnable = this::stopAlertInternal;
-            mainHandler.postDelayed(autoStopRunnable, autoStopSeconds * 1000L);
+            mainHandler.postDelayed(autoStopRunnable, useAutoStop * 1000L);
         }
     }
 
@@ -808,9 +887,9 @@ public class PingBackForegroundService extends Service implements SensorEventLis
         nm.notify(NOTIF_ALERT_ID, notif);
     }
 
-    private void startNativeRingtone() {
+    private void startNativeRingtone(String mode, int volPercent) {
         stopNativeRingtone();
-        int primaryType = "notification".equals(alertMode)
+        int primaryType = "notification".equals(mode)
             ? RingtoneManager.TYPE_NOTIFICATION
             : RingtoneManager.TYPE_RINGTONE;
         int[] fallbackTypes = new int[]{
@@ -818,7 +897,7 @@ public class PingBackForegroundService extends Service implements SensorEventLis
             RingtoneManager.TYPE_ALARM,
             RingtoneManager.TYPE_NOTIFICATION
         };
-        float vol = Math.max(0.1f, Math.min(1.0f, volumePercent / 100.0f));
+        float vol = Math.max(0.1f, Math.min(1.0f, volPercent / 100.0f));
         for (int uriType : fallbackTypes) {
             try {
                 Uri toneUri = RingtoneManager.getDefaultUri(uriType);
@@ -852,14 +931,14 @@ public class PingBackForegroundService extends Service implements SensorEventLis
         }
     }
 
-    private void startNativeTorch() {
+    private void startNativeTorch(String cadence) {
         stopNativeTorch();
         if (cameraManager == null || torchCameraId == null) return;
-        if ("steady".equals(flashCadence)) {
+        if ("steady".equals(cadence)) {
             setTorch(true);
             return;
         }
-        if ("sos".equals(flashCadence)) {
+        if ("sos".equals(cadence)) {
             final long[] sosDurations = {
                 180, 140, 180, 140, 180, 320,
                 500, 160, 500, 160, 500, 320,
@@ -881,7 +960,7 @@ public class PingBackForegroundService extends Service implements SensorEventLis
             return;
         }
         torchPhase = true;
-        final long intervalMs = "double".equals(flashCadence) ? 350L : 210L;
+        final long intervalMs = "double".equals(cadence) ? 350L : 210L;
         flashRunnable = new Runnable() {
             @Override
             public void run() {
@@ -955,6 +1034,155 @@ public class PingBackForegroundService extends Service implements SensorEventLis
         } catch (Exception ignored) {
             return -1;
         }
+    }
+
+    private void saveConfigToPrefs() {
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit()
+                .putInt(EXTRA_SENSITIVITY, sensitivity)
+                .putInt(EXTRA_CLAP_COUNT, requiredClaps)
+                .putInt(EXTRA_CLAP_WINDOW_MS, clapWindowMs)
+                .putBoolean(EXTRA_VIBRATION_ENABLED, vibrationEnabled)
+                .putString(EXTRA_VIBRATION_PATTERN, vibrationPattern)
+                .putBoolean(EXTRA_FLASH_ENABLED, flashEnabled)
+                .putString(EXTRA_FLASH_CADENCE, flashCadence)
+                .putString(EXTRA_ALERT_MODE, alertMode)
+                .putInt(EXTRA_AUTO_STOP_SEC, autoStopSeconds)
+                .putInt(EXTRA_VOLUME, volumePercent)
+                .putBoolean(EXTRA_CHARGER_ALARM, chargerAlarmEnabled)
+                .putBoolean(EXTRA_MOTION_ALARM, motionAlarmEnabled)
+                .putInt(EXTRA_MOTION_SENSITIVITY, motionSensitivity)
+                .putBoolean(EXTRA_COLLISION_ALARM, collisionAlarmEnabled)
+                .putInt(EXTRA_COLLISION_SENSITIVITY, collisionSensitivity)
+                .apply();
+        } catch (Exception ignored) {}
+    }
+
+    private void loadConfigFromPrefs() {
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            sensitivity = prefs.getInt(EXTRA_SENSITIVITY, sensitivity);
+            requiredClaps = prefs.getInt(EXTRA_CLAP_COUNT, requiredClaps);
+            clapWindowMs = prefs.getInt(EXTRA_CLAP_WINDOW_MS, clapWindowMs);
+            vibrationEnabled = prefs.getBoolean(EXTRA_VIBRATION_ENABLED, vibrationEnabled);
+            String vp = prefs.getString(EXTRA_VIBRATION_PATTERN, vibrationPattern);
+            if (vp != null) vibrationPattern = vp;
+            flashEnabled = prefs.getBoolean(EXTRA_FLASH_ENABLED, flashEnabled);
+            String fc = prefs.getString(EXTRA_FLASH_CADENCE, flashCadence);
+            if (fc != null) flashCadence = fc;
+            String mode = prefs.getString(EXTRA_ALERT_MODE, alertMode);
+            if (mode != null) alertMode = mode;
+            autoStopSeconds = prefs.getInt(EXTRA_AUTO_STOP_SEC, autoStopSeconds);
+            volumePercent = prefs.getInt(EXTRA_VOLUME, volumePercent);
+            chargerAlarmEnabled = prefs.getBoolean(EXTRA_CHARGER_ALARM, chargerAlarmEnabled);
+            motionAlarmEnabled = prefs.getBoolean(EXTRA_MOTION_ALARM, motionAlarmEnabled);
+            motionSensitivity = prefs.getInt(EXTRA_MOTION_SENSITIVITY, motionSensitivity);
+            collisionAlarmEnabled = prefs.getBoolean(EXTRA_COLLISION_ALARM, collisionAlarmEnabled);
+            collisionSensitivity = prefs.getInt(EXTRA_COLLISION_SENSITIVITY, collisionSensitivity);
+        } catch (Exception ignored) {}
+    }
+
+    public static void setGuardWasRunning(Context ctx, boolean running) {
+        try {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_GUARD_WAS_RUNNING, running)
+                .apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static boolean isBootAutoStartEnabled(Context ctx) {
+        try {
+            return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_BOOT_AUTO_START, true);
+        } catch (Exception ignored) {
+            return true;
+        }
+    }
+
+    public static void setBootAutoStartEnabled(Context ctx, boolean enabled) {
+        try {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_BOOT_AUTO_START, enabled)
+                .apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static boolean wasMicGuardRunning(Context ctx) {
+        try {
+            return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_GUARD_WAS_RUNNING, false);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static boolean wereSecurityGuardsEnabled(Context ctx) {
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            return prefs.getBoolean(EXTRA_CHARGER_ALARM, false)
+                || prefs.getBoolean(EXTRA_MOTION_ALARM, false)
+                || prefs.getBoolean(EXTRA_COLLISION_ALARM, false);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static boolean shouldRestoreAfterBoot(Context ctx) {
+        return wasMicGuardRunning(ctx) || wereSecurityGuardsEnabled(ctx);
+    }
+
+    public static Intent buildRestoreIntent(Context ctx, boolean includeMic) {
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        Intent intent = new Intent(ctx, PingBackForegroundService.class);
+        intent.setAction(includeMic ? ACTION_START : ACTION_UPDATE_SECURITY);
+        intent.putExtra(EXTRA_SENSITIVITY, prefs.getInt(EXTRA_SENSITIVITY, 62));
+        intent.putExtra(EXTRA_CLAP_COUNT, prefs.getInt(EXTRA_CLAP_COUNT, 2));
+        intent.putExtra(EXTRA_CLAP_WINDOW_MS, prefs.getInt(EXTRA_CLAP_WINDOW_MS, 1500));
+        intent.putExtra(EXTRA_VIBRATION_ENABLED, prefs.getBoolean(EXTRA_VIBRATION_ENABLED, true));
+        intent.putExtra(EXTRA_VIBRATION_PATTERN, prefs.getString(EXTRA_VIBRATION_PATTERN, "pulse"));
+        intent.putExtra(EXTRA_FLASH_ENABLED, prefs.getBoolean(EXTRA_FLASH_ENABLED, true));
+        intent.putExtra(EXTRA_FLASH_CADENCE, prefs.getString(EXTRA_FLASH_CADENCE, "strobe"));
+        intent.putExtra(EXTRA_ALERT_MODE, prefs.getString(EXTRA_ALERT_MODE, "ringtone"));
+        intent.putExtra(EXTRA_AUTO_STOP_SEC, prefs.getInt(EXTRA_AUTO_STOP_SEC, 30));
+        intent.putExtra(EXTRA_VOLUME, prefs.getInt(EXTRA_VOLUME, 90));
+        intent.putExtra(EXTRA_CHARGER_ALARM, prefs.getBoolean(EXTRA_CHARGER_ALARM, false));
+        intent.putExtra(EXTRA_MOTION_ALARM, prefs.getBoolean(EXTRA_MOTION_ALARM, false));
+        intent.putExtra(EXTRA_MOTION_SENSITIVITY, prefs.getInt(EXTRA_MOTION_SENSITIVITY, 60));
+        intent.putExtra(EXTRA_COLLISION_ALARM, prefs.getBoolean(EXTRA_COLLISION_ALARM, false));
+        intent.putExtra(EXTRA_COLLISION_SENSITIVITY, prefs.getInt(EXTRA_COLLISION_SENSITIVITY, 55));
+        return intent;
+    }
+
+    public static void postRearmNotification(Context ctx) {
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(
+                    CHANNEL_GUARD,
+                    "Screen-Off Security & Clap Guard",
+                    NotificationManager.IMPORTANCE_LOW
+                );
+                nm.createNotificationChannel(ch);
+            }
+            Intent openIntent = new Intent(ctx, MainActivity.class);
+            openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent pending = PendingIntent.getActivity(
+                ctx, 20, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+            Notification notif = new NotificationCompat.Builder(ctx, CHANNEL_GUARD)
+                .setContentTitle("Phone restarted — tap to re-arm PingBack")
+                .setContentText("Tap to resume offline screen-off clap & anti-theft guards.")
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setAutoCancel(true)
+                .setContentIntent(pending)
+                .build();
+            nm.notify(NOTIF_REARM_ID, notif);
+        } catch (Exception ignored) {}
     }
 
     @Override

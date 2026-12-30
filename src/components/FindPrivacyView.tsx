@@ -10,6 +10,7 @@ import {
   Shield,
   Trash2,
 } from 'lucide-react';
+import { NativeGuardStatus } from '../lib/nativeBridge';
 import { createPinVerifier, isSafeExternalUrl, verifyPin } from '../lib/security';
 import {
   AudioEvidenceClip,
@@ -25,6 +26,7 @@ import {
 } from '../types';
 import { DeviceIdentityCard } from './DeviceIdentityCard';
 import { EmergencyEvidenceCard } from './EmergencyEvidenceCard';
+import { PermissionsCenterCard } from './PermissionsCenterCard';
 import { PinPad } from './PinPad';
 import { SecurityShieldPanel } from './SecurityShieldPanel';
 import { ToggleSwitch } from './ToggleSwitch';
@@ -67,6 +69,9 @@ interface FindPrivacyViewProps {
   recordingSeconds: number;
   audioNote: string | null;
   securityNote: string | null;
+  nativeStatus: NativeGuardStatus | null;
+  onRefreshNativeStatus: () => Promise<NativeGuardStatus | null>;
+  onRequestBatteryExemption: () => void;
   onUnlockVault: () => void;
   onLockVault: () => void;
   onUpdateSettings: (patch: Partial<PingBackSettings>) => void;
@@ -121,6 +126,9 @@ export const FindPrivacyView: React.FC<FindPrivacyViewProps> = ({
   recordingSeconds,
   audioNote,
   securityNote,
+  nativeStatus,
+  onRefreshNativeStatus,
+  onRequestBatteryExemption,
   onUnlockVault,
   onLockVault,
   onUpdateSettings,
@@ -394,6 +402,12 @@ export const FindPrivacyView: React.FC<FindPrivacyViewProps> = ({
         onEnterFakeAirplane={onEnterFakeAirplane}
         onDeleteSnapshot={onDeleteSnapshot}
         onClearSnapshots={onClearSnapshots}
+      />
+
+      <PermissionsCenterCard
+        nativeStatus={nativeStatus}
+        onRefreshNativeStatus={onRefreshNativeStatus}
+        onRequestBatteryExemption={onRequestBatteryExemption}
       />
 
       <EmergencyEvidenceCard

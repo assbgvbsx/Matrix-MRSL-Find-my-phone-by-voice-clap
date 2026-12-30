@@ -20,8 +20,10 @@ export function recordLocalAudioClip(
   let stream: MediaStream | null = null;
   let stopTimer: number | null = null;
   let settled = false;
+  let cancelled = false;
 
   const stopEarly = () => {
+    cancelled = true;
     if (stopTimer !== null) {
       window.clearTimeout(stopTimer);
       stopTimer = null;
@@ -56,6 +58,14 @@ export function recordLocalAudioClip(
     navigator.mediaDevices
       .getUserMedia({ audio: true, video: false })
       .then((mediaStream) => {
+        if (cancelled || settled) {
+          mediaStream.getTracks().forEach((t) => t.stop());
+          if (!settled) {
+            settled = true;
+            resolve(null);
+          }
+          return;
+        }
         stream = mediaStream;
         const preferredMime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((m) => {
           try {

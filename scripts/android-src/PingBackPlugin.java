@@ -1,9 +1,13 @@
 package com.pingback.finder;
 
 import android.Manifest;
+import android.app.NotificationManager;
+import android.app.admin.DevicePolicyManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
@@ -25,7 +29,14 @@ import com.getcapacitor.annotation.PermissionCallback;
     permissions = {
         @Permission(alias = "microphone", strings = { Manifest.permission.RECORD_AUDIO }),
         @Permission(alias = "camera", strings = { Manifest.permission.CAMERA }),
-        @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS })
+        @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS }),
+        @Permission(
+            alias = "location",
+            strings = {
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            }
+        )
     }
 )
 public class PingBackPlugin extends Plugin {
@@ -60,6 +71,50 @@ public class PingBackPlugin extends Plugin {
             batteryUnrestricted = pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
         }
 
+        boolean deviceAdminActive = false;
+        try {
+            DevicePolicyManager dpm = (DevicePolicyManager) ctx.getSystemService(Context.DEVICE_POLICY_SERVICE);
+            if (dpm != null) {
+                deviceAdminActive = dpm.isAdminActive(PingBackDeviceAdminReceiver.getComponentName(ctx));
+            }
+        } catch (Exception ignored) {}
+
+        boolean overlayGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+            || Settings.canDrawOverlays(ctx);
+
+        boolean dndAccessGranted = true;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                dndAccessGranted = nm != null && nm.isNotificationPolicyAccessGranted();
+            }
+        } catch (Exception ignored) {
+            dndAccessGranted = false;
+        }
+
+        boolean locationGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED
+            || ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+
+        boolean backgroundLocationGranted = locationGranted && (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                || ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                    == PackageManager.PERMISSION_GRANTED
+        );
+
+        boolean dataUnrestricted = true;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    int status = cm.getRestrictBackgroundStatus();
+                    dataUnrestricted = (status == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED
+                        || status == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_WHITELISTED);
+                }
+            }
+        } catch (Exception ignored) {}
+
         JSObject ret = new JSObject();
         ret.put("isNativeAndroid", true);
         ret.put("serviceRunning", PingBackForegroundService.isRunning);
@@ -68,6 +123,14 @@ public class PingBackPlugin extends Plugin {
         ret.put("cameraGranted", camGranted);
         ret.put("notificationsGranted", notifGranted);
         ret.put("batteryUnrestricted", batteryUnrestricted);
+        ret.put("deviceAdminActive", deviceAdminActive);
+        ret.put("overlayGranted", overlayGranted);
+        ret.put("dndAccessGranted", dndAccessGranted);
+        ret.put("locationGranted", locationGranted);
+        ret.put("backgroundLocationGranted", backgroundLocationGranted);
+        ret.put("dataUnrestricted", dataUnrestricted);
+        ret.put("bootAutoStartEnabled", PingBackForegroundService.isBootAutoStartEnabled(ctx));
+        ret.put("oemManufacturer", Build.MANUFACTURER != null ? Build.MANUFACTURER : "Android");
         ret.put("hasVibrator", deviceHasVibrator(ctx));
         ret.put("chargerConnected", PingBackForegroundService.isDeviceCharging(ctx));
         ret.put("batteryLevel", PingBackForegroundService.getBatteryLevelPercent(ctx));
@@ -172,14 +235,20 @@ public class PingBackPlugin extends Plugin {
 
     @PluginMethod
     public void stopBackgroundGuard(PluginCall call) {
+        boolean micOnly = Boolean.TRUE.equals(call.getBoolean("micOnly", false));
         if (!PingBackForegroundService.isRunning && !PingBackForegroundService.isAlertActive) {
+            if (!micOnly) {
+                PingBackForegroundService.setGuardWasRunning(getContext(), false);
+            }
             call.resolve();
             return;
         }
         try {
             Context ctx = getContext();
             Intent intent = new Intent(ctx, PingBackForegroundService.class);
-            intent.setAction(PingBackForegroundService.ACTION_STOP_SERVICE);
+            intent.setAction(
+                micOnly ? PingBackForegroundService.ACTION_STOP_MIC : PingBackForegroundService.ACTION_STOP_SERVICE
+            );
             ctx.startService(intent);
         } catch (Exception ignored) {}
         call.resolve();
@@ -242,5 +311,179 @@ public class PingBackPlugin extends Plugin {
                 call.reject("Could not open battery settings.");
             }
         }
+    }
+
+    @PluginMethod
+    public void requestDeviceAdmin(PluginCall call) {
+        Context ctx = getContext();
+        try {
+            ComponentName adminComponent = PingBackDeviceAdminReceiver.getComponentName(ctx);
+            Intent intent = new Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN);
+            intent.putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent);
+            intent.putExtra(
+                DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                "Enables instant Lock Screen inside PingBack Security Center. You can turn this off anytime in Android Settings."
+            );
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            openAppDetailsInternal(call);
+        }
+    }
+
+    @PluginMethod
+    public void lockDeviceNow(PluginCall call) {
+        Context ctx = getContext();
+        try {
+            DevicePolicyManager dpm = (DevicePolicyManager) ctx.getSystemService(Context.DEVICE_POLICY_SERVICE);
+            ComponentName adminComponent = PingBackDeviceAdminReceiver.getComponentName(ctx);
+            if (dpm != null && dpm.isAdminActive(adminComponent)) {
+                dpm.lockNow();
+                JSObject ret = new JSObject();
+                ret.put("locked", true);
+                call.resolve(ret);
+                return;
+            }
+            call.reject("Activate Device Admin first to lock your screen instantly.");
+        } catch (Exception e) {
+            call.reject("Could not lock screen.");
+        }
+    }
+
+    @PluginMethod
+    public void requestOverlayPermission(PluginCall call) {
+        Context ctx = getContext();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Intent intent = new Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + ctx.getPackageName())
+                );
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(intent);
+            }
+            call.resolve();
+        } catch (Exception e) {
+            openAppDetailsInternal(call);
+        }
+    }
+
+    @PluginMethod
+    public void requestDndAccess(PluginCall call) {
+        Context ctx = getContext();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Intent intent = new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(intent);
+            }
+            call.resolve();
+        } catch (Exception e) {
+            openAppDetailsInternal(call);
+        }
+    }
+
+    @PluginMethod
+    public void requestLocationPermission(PluginCall call) {
+        if (getPermissionState("location") == PermissionState.GRANTED) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        requestPermissionForAlias("location", call, "locationPermissionCallback");
+    }
+
+    @PermissionCallback
+    private void locationPermissionCallback(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("granted", getPermissionState("location") == PermissionState.GRANTED);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openUnrestrictedDataSettings(PluginCall call) {
+        Context ctx = getContext();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                Intent intent = new Intent(
+                    Settings.ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS,
+                    Uri.parse("package:" + ctx.getPackageName())
+                );
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(intent);
+                call.resolve();
+                return;
+            }
+        } catch (Exception ignored) {}
+        openAppDetailsInternal(call);
+    }
+
+    @PluginMethod
+    public void openAppDetailsSettings(PluginCall call) {
+        openAppDetailsInternal(call);
+    }
+
+    private void openAppDetailsInternal(PluginCall call) {
+        Context ctx = getContext();
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.parse("package:" + ctx.getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Could not open Android app settings.");
+        }
+    }
+
+    @PluginMethod
+    public void openOemAutostartSettings(PluginCall call) {
+        Context ctx = getContext();
+        ComponentName[] candidates = new ComponentName[] {
+            // Realme / Oppo / OnePlus (ColorOS / OxygenOS / Realme UI)
+            new ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+            new ComponentName("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"),
+            new ComponentName("com.oplus.safecenter", "com.oplus.safecenter.permission.startup.StartupAppListActivity"),
+            new ComponentName("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity"),
+            // Xiaomi / Redmi / POCO
+            new ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+            // Vivo / iQOO
+            new ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
+            new ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+            // Samsung Device Care
+            new ComponentName("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity"),
+            // Huawei / Honor
+            new ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity")
+        };
+
+        PackageManager pm = ctx.getPackageManager();
+        for (ComponentName comp : candidates) {
+            try {
+                Intent intent = new Intent();
+                intent.setComponent(comp);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (intent.resolveActivity(pm) != null) {
+                    ctx.startActivity(intent);
+                    JSObject ret = new JSObject();
+                    ret.put("openedOemScreen", true);
+                    call.resolve(ret);
+                    return;
+                }
+            } catch (Exception ignored) {}
+        }
+
+        // Safe universal fallback: Android App Info screen
+        openAppDetailsInternal(call);
+    }
+
+    @PluginMethod
+    public void setBootAutoStartEnabled(PluginCall call) {
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
+        PingBackForegroundService.setBootAutoStartEnabled(getContext(), enabled);
+        JSObject ret = new JSObject();
+        ret.put("enabled", enabled);
+        call.resolve(ret);
     }
 }

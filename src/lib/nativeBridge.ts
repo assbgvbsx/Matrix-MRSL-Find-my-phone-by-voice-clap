@@ -8,6 +8,14 @@ export interface NativeGuardStatus {
   cameraGranted: boolean;
   notificationsGranted: boolean;
   batteryUnrestricted: boolean;
+  deviceAdminActive?: boolean;
+  overlayGranted?: boolean;
+  dndAccessGranted?: boolean;
+  locationGranted?: boolean;
+  backgroundLocationGranted?: boolean;
+  dataUnrestricted?: boolean;
+  bootAutoStartEnabled?: boolean;
+  oemManufacturer?: string;
   hasVibrator?: boolean;
   chargerConnected?: boolean;
   batteryLevel?: number;
@@ -37,11 +45,20 @@ interface PingBackNativePlugin {
   stopVibration: () => Promise<void>;
   startBackgroundGuard: (options: NativeGuardOptions) => Promise<{ started: boolean }>;
   updateSecurityGuards: (options: NativeGuardOptions) => Promise<void>;
-  stopBackgroundGuard: () => Promise<void>;
+  stopBackgroundGuard: (options?: { micOnly?: boolean }) => Promise<void>;
   triggerTestAlert: (options: Partial<NativeGuardOptions>) => Promise<void>;
   triggerSosAlert: (options: Partial<NativeGuardOptions>) => Promise<void>;
   stopAlert: () => Promise<void>;
   requestBatteryExemption: () => Promise<void>;
+  requestDeviceAdmin: () => Promise<void>;
+  lockDeviceNow: () => Promise<{ locked: boolean }>;
+  requestOverlayPermission: () => Promise<void>;
+  requestDndAccess: () => Promise<void>;
+  requestLocationPermission: () => Promise<{ granted: boolean }>;
+  openUnrestrictedDataSettings: () => Promise<void>;
+  openAppDetailsSettings: () => Promise<void>;
+  openOemAutostartSettings: () => Promise<{ openedOemScreen?: boolean }>;
+  setBootAutoStartEnabled: (options: { enabled: boolean }) => Promise<{ enabled: boolean }>;
 }
 
 function getNativePlugin(): PingBackNativePlugin | null {
@@ -138,11 +155,11 @@ export async function syncNativeSecurityGuards(
   }
 }
 
-export async function stopNativeBackgroundGuard(): Promise<void> {
+export async function stopNativeBackgroundGuard(options?: { micOnly?: boolean }): Promise<void> {
   const plugin = getNativePlugin();
   if (!plugin) return;
   try {
-    await plugin.stopBackgroundGuard();
+    await plugin.stopBackgroundGuard(options);
   } catch {
     // Ignore
   }
@@ -190,6 +207,105 @@ export async function requestBatteryOptimizationExemption(): Promise<boolean> {
   try {
     await plugin.requestBatteryExemption();
     return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function requestDeviceAdminActivation(): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin) return false;
+  try {
+    await plugin.requestDeviceAdmin();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function lockDeviceScreenNow(): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin) return false;
+  try {
+    const res = await plugin.lockDeviceNow();
+    return Boolean(res?.locked);
+  } catch {
+    return false;
+  }
+}
+
+export async function requestOverlayAccess(): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin) return false;
+  try {
+    await plugin.requestOverlayPermission();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function requestDndBypassAccess(): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin) return false;
+  try {
+    await plugin.requestDndAccess();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function requestNativeLocationPermission(): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin) return false;
+  try {
+    const res = await plugin.requestLocationPermission();
+    return Boolean(res?.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function openNativeUnrestrictedDataSettings(): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin) return false;
+  try {
+    await plugin.openUnrestrictedDataSettings();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function openNativeAppDetailsSettings(): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin) return false;
+  try {
+    await plugin.openAppDetailsSettings();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function openNativeOemAutostartSettings(): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin) return false;
+  try {
+    await plugin.openOemAutostartSettings();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function setNativeBootAutoStart(enabled: boolean): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin) return false;
+  try {
+    const res = await plugin.setBootAutoStartEnabled({ enabled });
+    return Boolean(res?.enabled);
   } catch {
     return false;
   }
